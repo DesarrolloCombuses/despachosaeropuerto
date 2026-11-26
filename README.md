@@ -51,6 +51,8 @@ La misma app para los **gestores del aeropuerto**, con el mismo código (`window
   las últimas 2 horas (del punto escogido) y el guardado sin señal. Sale de `aeropuerto_gestor_datos` con
   `salidas_<punto>` y `resumen` (SQL v22.7); el Excel del día trae los 4 puntos con la columna *Punto* y el
   resumen por punto e itinerario (`gestores_pasajeros_dia`; si la base todavía no la tiene, sale el de antes).
+- **En el celular (v1.34.1)**. La pestaña de las salidas se desliza entera: antes la lista de buses quedaba en una
+  rayita debajo del aviso y de los botones de los puntos. "Colocar pasajeros" baja hasta la lista.
 - **Se instala en el celular** como app aparte, "Gestores JMC", con ícono verde (`manifest-gestores.webmanifest`,
   `icons/gestores-*`). En Android sale el aviso "Instalar"; en el iPhone, la ayuda de "Compartir → Agregar a inicio".
 

@@ -4251,6 +4251,13 @@
             realizadosFiltroActivos = true;
             realizadosPage = 1;
             setActiveTab("realizados");
+            // v1.34.1: en el celular la pestaña se desliza: se baja hasta los buses para que se vean de una vez
+            if (window.matchMedia && window.matchMedia("(max-width: 560px)").matches) {
+                setTimeout(function () {
+                    const box = document.getElementById("realizadosBox");
+                    if (box && box.scrollIntoView) box.scrollIntoView({ block: "start", behavior: "smooth" });
+                }, 350);
+            }
         });
         // v1.33.0: al volver a la app ya no se pide aquí (lo hace refrescarGestor con lo pendiente)
         const btnEnviar = document.getElementById("avisoPendientesEnviar");

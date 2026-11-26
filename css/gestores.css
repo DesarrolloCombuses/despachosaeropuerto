@@ -627,3 +627,47 @@ table.pg-tabla td.pg-celda {
         text-align: center;
     }
 }
+
+/* v1.34.1: en el celular la lista de salidas quedaba en una rayita de 60 px. La pestaña tiene alto fijo y la lista
+   (flex: 1) se quedaba con lo que sobraba después del aviso, el título, el buscador y los botones de los puntos.
+   En el celular la pestaña se desliza entera y la lista ocupa lo que necesite. */
+@media (max-width: 560px) {
+    .modo-gestor #paneRealizados {
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+    }
+    .modo-gestor #paneRealizados > * {
+        flex-shrink: 0;
+    }
+    .modo-gestor #realizadosBox {
+        flex: none;
+        overflow: visible;
+        min-height: 160px;
+    }
+    .pg-puntos {
+        gap: 6px;
+        margin: 0;
+    }
+    .pg-punto {
+        min-height: 38px;
+        padding: 5px 6px;
+        font-size: 12.5px;
+        line-height: 1.15;
+    }
+    .aviso-faltan {
+        gap: 6px 10px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        font-size: 12.5px;
+        line-height: 1.35;
+    }
+    .aviso-faltan .af-txt {
+        flex-basis: 100%;
+    }
+    .aviso-faltan .af-btn {
+        padding: 5px 12px;
+        min-height: 34px;
+    }
+}
+
