@@ -67,7 +67,7 @@
                 </svg>
             </div>
             <h1 class="login-title">Aeropuerto JMC · Gestores</h1>
-            <p class="login-subtitle">Para los gestores del aeropuerto: entre con su cédula</p>
+            <p class="login-subtitle">Para los gestores del aeropuerto, Terminal del Norte, Exposiciones y CC San Diego / Almacentro: entre con su cédula</p>
             <form id="loginForm" class="login-form">
                 <div class="form-row">
                     <label for="loginCedula">Cédula</label>
@@ -154,7 +154,7 @@
         </button>
     </nav>
 
-    <!-- v1.30.0: buses que salieron del aeropuerto en las últimas 2 horas sin pasajeros anotados -->
+    <!-- v1.30.0: buses que salieron en las últimas 2 horas sin pasajeros anotados (v1.34.0: del punto escogido) -->
     <div id="avisoFaltan" class="aviso-faltan" role="status" hidden>
         <span class="af-txt"></span>
         <button type="button" id="avisoFaltanVer" class="btn btn-small af-btn">Colocar pasajeros</button>
@@ -228,7 +228,7 @@
         <section id="paneRealizados" class="pane" role="tabpanel">
             <div class="despachos-head">
                 <div class="despachos-titles">
-                    <h2>Salidas del aeropuerto</h2>
+                    <h2 id="realizadosTitulo">Salidas</h2>
                     <div id="realizadosSubtitle" class="despachos-subtitle">Cargando...</div>
                 </div>
                 <div class="despachos-actions">
@@ -246,6 +246,8 @@
                     </button>
                 </div>
             </div>
+            <!-- v1.34.0: el punto donde está el gestor (queda guardado en el celular) y cuántas le faltan a cada uno -->
+            <div id="puntosGestor" class="pg-puntos" role="tablist" aria-label="¿En qué punto está?"></div>
             <div id="realizadosBox" class="tabla-box despachos-box">
                 <div class="loading">Cargando las salidas...</div>
             </div>
@@ -362,7 +364,8 @@
                 </div>
                 <div class="excel-nota">
                     Sale un archivo de Excel con dos hojas: <b>Salidas</b> (una fila por cada bus que salió del aeropuerto,
-                    con su itinerario, los pasajeros, quién los puso y a qué hora) y <b>Resumen</b> (los totales por itinerario).
+                    Terminal del Norte, Exposiciones o CC San Diego / Almacentro, con su punto, su itinerario, los pasajeros,
+                    quién los puso y a qué hora) y <b>Resumen</b> (los totales por punto e itinerario).
                 </div>
                 <div id="excelError" class="form-error" hidden></div>
             </div>

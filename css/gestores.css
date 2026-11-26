@@ -559,3 +559,71 @@ table.pg-tabla td.pg-celda {
     font-weight: 700;
     white-space: nowrap;
 }
+
+/* v1.34.0: el punto donde está el gestor (Salidas) y cuántas le faltan a cada uno */
+.pg-puntos {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 12px;
+}
+.pg-puntos:empty {
+    display: none;
+}
+.pg-punto {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--primary-500);
+    background: var(--surface);
+    color: var(--primary-700);
+    font: inherit;
+    font-weight: 700;
+    font-size: 13.5px;
+    cursor: pointer;
+}
+.pg-punto:hover {
+    background: var(--primary-50);
+}
+.pg-punto.activo {
+    background: var(--primary-600);
+    border-color: var(--primary-600);
+    color: #fff;
+}
+.pg-punto-n {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 800;
+}
+.pg-punto-falta {
+    background: var(--warning-500);
+    color: #fff;
+}
+.pg-punto-ok {
+    background: var(--primary-50);
+    color: var(--primary-700);
+}
+.pg-punto.activo .pg-punto-ok {
+    background: rgba(255, 255, 255, 0.25);
+    color: #fff;
+}
+@media (max-width: 480px) {
+    .pg-puntos {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+    }
+    .pg-punto {
+        justify-content: center;
+        padding: 8px 6px;
+        font-size: 12.5px;
+        text-align: center;
+    }
+}

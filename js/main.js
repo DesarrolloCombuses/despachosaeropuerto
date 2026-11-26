@@ -2799,7 +2799,7 @@
     //   Listas: la fila cada 30 s.
     // Con la pantalla apagada o sin internet no se pide nada, y lo que todavía no ha contestado no se vuelve a pedir.
     const GESTOR_CADA_MS = {
-        realizados: 30000, realizadosFuera: 60000,
+        realizados: 30000, realizadosFuera: 60000, resumen: 60000,
         posiciones: 30000, filas: 60000, filasListas: 30000, puntos: 30000, direcciones: 60000, flota: 10 * 60000,
     };
     const gestorPedido = {};     // qué -> cuándo se pidió por última vez
@@ -2821,8 +2821,20 @@
         if (!GESTOR || !appStarted || !gestorYo || !navigator.onLine) return;
         if (document.hidden && !opc.inicio) return;
         const enSalidas = activeTab === "realizados";
-        if (opc.volver || (opc.tab && enSalidas)) gestorPedido.realizados = 0;   // al volver o al abrir Salidas: ya
-        pedirGestor("realizados", enSalidas ? GESTOR_CADA_MS.realizados : GESTOR_CADA_MS.realizadosFuera, cargarRealizados);
+        if (opc.volver || (opc.tab && enSalidas)) {   // al volver o al abrir Salidas: ya
+            gestorPedido.realizados = 0;
+            gestorPedido.salidasPunto = 0;
+            gestorPedido.resumen = 0;
+        }
+        const cada = enSalidas ? GESTOR_CADA_MS.realizados : GESTOR_CADA_MS.realizadosFuera;
+        if (puntoGestor === "aeropuerto") {
+            pedirGestor("realizados", cada, cargarRealizados);
+        } else {
+            // v1.34.0: las salidas del punto escogido; las del aeropuerto solo hacen falta en el Mapa (el número de cada bus)
+            pedirGestor("salidasPunto", cada, cargarSalidasPunto);
+            if (activeTab === "mapa") pedirGestor("realizados", GESTOR_CADA_MS.realizadosFuera, cargarRealizados);
+        }
+        if (enSalidas) pedirGestor("resumen", GESTOR_CADA_MS.resumen, cargarResumenPuntos);
         if (activeTab === "mapa") {
             pedirGestor("posiciones", GESTOR_CADA_MS.posiciones, cargarPosiciones);
             pedirGestor("filas", GESTOR_CADA_MS.filas, function () { return cargarOcultos().then(cargarInicial); });
@@ -3379,6 +3391,47 @@
     const RPC_GESTOR_ANOTAR = "vuelos_gestor_anotar";
     const RPC_GESTOR_QUITAR = "vuelos_gestor_quitar";
     const RPC_GESTOR_PASAJEROS = "aeropuerto_gestor_pasajeros";   // v1.31.0: los pasajeros de una salida, sin vuelo
+    // v1.34.0: los gestores ponen pasajeros también en las SUBIDAS al aeropuerto de Terminal del Norte, Exposiciones y
+    // CC San Diego / Almacentro. En Salidas se escoge el punto (queda guardado en el celular). Lo del aeropuerto es igual.
+    const PUNTOS_GESTOR = [
+        { id: "aeropuerto", nombre: "Aeropuerto", corto: "Aeropuerto", desde: "del aeropuerto",
+          itins: ["4501", "4503", "4507", "4413", "3385"] },
+        { id: "terminal", nombre: "Terminal del Norte", corto: "Terminal del Norte", desde: "de Terminal del Norte",
+          itins: ["4500"] },
+        { id: "exposiciones", nombre: "Exposiciones", corto: "Exposiciones", desde: "de Exposiciones",
+          itins: ["4502"] },
+        { id: "ccsandiego", nombre: "CC San Diego / Almacentro", corto: "CC San Diego / Almacentro",
+          desde: "de CC San Diego / Almacentro", itins: ["4504", "4505"] },
+    ];
+    // Los nombres de Sonar de las subidas (config.js no los tiene todos) y a dónde van: al aeropuerto.
+    const NOMBRE_ITIN_SUBIDA = {
+        "4500": "Terminalnorte-autopista-aeropuerto", "4502": "Nutibara-exposiciones-tunel-aeropuerto",
+        "4504": "ccsandiego-tunel-aeropuerto", "4505": "Almacentro-Tunel-Aeropuerto",
+    };
+    const LS_PUNTO = "aero_gestor_punto";
+    let puntoGestor = leerPuntoGestor();
+    let salidasPunto = [];           // las salidas de hoy del punto escogido (si no es el aeropuerto)
+    let salidasPuntoDe = "";         // de qué punto son
+    let resumenPuntos = null;        // { punto: { salidas, faltan } } para los botones de arriba
+
+    function leerPuntoGestor() {
+        try {
+            const v = localStorage.getItem(LS_PUNTO);
+            return PUNTOS_GESTOR.some(function (p) { return p.id === v; }) ? v : "aeropuerto";
+        } catch (_) { return "aeropuerto"; }
+    }
+    function puntoActual() {
+        return PUNTOS_GESTOR.find(function (p) { return p.id === puntoGestor; }) || PUNTOS_GESTOR[0];
+    }
+    // ¿Ya llegó la lista del punto que se está viendo?
+    function listoPunto() {
+        return puntoGestor === "aeropuerto" ? realizadosListo : salidasPuntoDe === puntoGestor;
+    }
+    // Una salida por su id, sea del aeropuerto o del punto escogido.
+    function buscarSalida(id) {
+        return realizados.find(function (x) { return String(x.id) === String(id); }) ||
+            salidasPunto.find(function (x) { return String(x.id) === String(id); }) || null;
+    }
     const AVISO_FALTAN_MS = 2 * 60 * 60 * 1000;      // el aviso de arriba: lo que salió en las últimas 2 horas
     const VUELO_ANTES_MS = 150 * 60 * 1000;          // vuelos para un bus: aterrizaron hasta 2 h 30 antes de que saliera...
     const VUELO_DESPUES_MS = 10 * 60 * 1000;         // ...o hasta 10 min después (la hora del tablero no es exacta)
@@ -3484,23 +3537,95 @@
     }
 
     function destinoDe(r) {
-        return DESTINO_BAJADA[String(r.itinerario_id || "")] || r.itinerario || "";
+        const id = String(r.itinerario_id || "");
+        if (NOMBRE_ITIN_SUBIDA[id]) return "Aeropuerto";   // v1.34.0: las subidas de los otros puntos van al aeropuerto
+        return DESTINO_BAJADA[id] || r.itinerario || "";
     }
 
     // v1.31.1: el itinerario con el nombre que ve el despachador (el de config.js) y su número de Sonar
     function itinerarioDe(r) {
         const id = String(r.itinerario_id || "");
         const it = (cfg.ITINERARIOS || []).find(function (i) { return i.id === id; });
-        return { id: id, nombre: (it && it.nombre) || r.itinerario || id };
+        return { id: id, nombre: (it && it.nombre) || NOMBRE_ITIN_SUBIDA[id] || r.itinerario || id };
     }
 
-    // Las salidas del aeropuerto de hoy (no canceladas de verdad), la más nueva primero.
+    // Las salidas de hoy del punto escogido (no canceladas de verdad), la más nueva primero. v1.34.0: el aeropuerto
+    // (sus bajadas, de "realizados") o la subida de Terminal del Norte, Exposiciones o CC San Diego / Almacentro.
     function salidasDeHoy() {
         const desde = inicioDiaOperativo();
-        return realizados.filter(function (r) {
+        const p = puntoActual();
+        const aero = p.id === "aeropuerto";
+        const fuente = aero ? realizados : (salidasPuntoDe === p.id ? salidasPunto : []);
+        return fuente.filter(function (r) {
             const s = new Date(r.created_at).getTime();
-            return esBajadaAeropuerto(r) && !canceladoDeVerdad(r) && !isNaN(s) && s >= desde;
+            const delPunto = aero ? esBajadaAeropuerto(r) : p.itins.indexOf(String(r.itinerario_id || "")) >= 0;
+            return delPunto && !canceladoDeVerdad(r) && !isNaN(s) && s >= desde;
         }).sort(function (a, b) { return new Date(b.created_at) - new Date(a.created_at); });
+    }
+
+    // v1.34.0: las salidas de hoy del punto escogido (Terminal del Norte, Exposiciones o CC San Diego / Almacentro)
+    async function cargarSalidasPunto() {
+        const p = puntoActual();
+        if (p.id === "aeropuerto") return cargarRealizados();
+        try {
+            const filas = await leerGestor("salidas_" + p.id);
+            if (puntoGestor !== p.id) return;   // mientras tanto escogió otro punto
+            salidasPunto = Array.isArray(filas) ? filas : [];
+            salidasPuntoDe = p.id;
+            setConnection("ok");
+            if (pendientes.length && !enviando) enviarPendientes();   // volvió la señal
+            renderRealizados();
+        } catch (err) {
+            console.warn("Error cargando las salidas de " + p.nombre + ":", err);
+            setConnection(navigator.onLine ? "err" : "offline");
+            if (salidasPuntoDe === p.id) return;   // una falla suelta no borra la lista que ya se ve
+            const box = document.getElementById("realizadosBox");
+            if (box && puntoGestor === p.id) box.innerHTML = `<div class="loading">Error: ${escapeHtml(mensajeError(err))}</div>`;
+        }
+    }
+
+    // v1.34.0: cuántas salidas lleva hoy cada punto y cuántas siguen sin pasajeros (los botones de arriba)
+    async function cargarResumenPuntos() {
+        try {
+            const r = await leerGestor("resumen");
+            resumenPuntos = r && !Array.isArray(r) && typeof r === "object" ? r : {};
+            pintarPuntos();
+        } catch (err) {
+            console.warn("Resumen de los puntos:", err);   // los botones siguen sin la cuenta
+        }
+    }
+
+    // Los botones de arriba: el punto donde está el gestor y cuántas le faltan a cada uno.
+    function pintarPuntos() {
+        const box = document.getElementById("puntosGestor");
+        if (!box) return;
+        const actual = puntoActual();
+        box.innerHTML = PUNTOS_GESTOR.map(function (p) {
+            const r = resumenPuntos && resumenPuntos[p.id];
+            let faltan = r ? Number(r.faltan) || 0 : null;
+            let salidas = r ? Number(r.salidas) || 0 : null;
+            if (p.id === actual.id && listoPunto()) {   // el punto abierto: con la lista que se ve (y lo pendiente)
+                const s = salidasDeHoy();
+                salidas = s.length;
+                faltan = s.filter(function (x) { return !vistaPasajeros(x).puesto; }).length;
+            }
+            const cuenta = faltan === null || !salidas ? ""
+                : faltan > 0 ? `<span class="pg-punto-n pg-punto-falta" title="${faltan} sin pasajeros">${faltan}</span>`
+                : '<span class="pg-punto-n pg-punto-ok" title="Todas con pasajeros">✓</span>';
+            const activo = p.id === actual.id;
+            return `<button type="button" role="tab" class="pg-punto${activo ? " activo" : ""}" data-punto="${p.id}" ` +
+                `aria-selected="${activo ? "true" : "false"}">${escapeHtml(p.corto)}${cuenta}</button>`;
+        }).join("");
+    }
+
+    function cambiarPunto(id) {
+        if (id === puntoGestor || !PUNTOS_GESTOR.some(function (p) { return p.id === id; })) return;
+        puntoGestor = id;
+        try { localStorage.setItem(LS_PUNTO, id); } catch (_) { /* queda solo mientras esté abierta */ }
+        realizadosPage = 1;
+        if (id !== "aeropuerto" && salidasPuntoDe !== id) { salidasPunto = []; salidasPuntoDe = ""; }
+        renderRealizados();
+        refrescarGestor({ tab: true });
     }
 
     // v1.31.0 (sin vuelos): una salida ya tiene pasajeros si un gestor los puso (aunque sea 0: "salió vacío") o si la
@@ -3520,7 +3645,12 @@
         const salidas = salidasDeHoy();
         const faltan = salidas.filter(function (r) { return !vistaPasajeros(r).puesto; });   // v1.33.0: lo pendiente cuenta
         const totalPas = salidas.reduce(function (s, r) { return s + vistaPasajeros(r).n; }, 0);
-        pintarAvisoFaltan(realizadosListo ? faltan : []);
+        const punto = puntoActual();     // v1.34.0
+        const listo = listoPunto();
+        pintarAvisoFaltan(listo ? faltan : []);
+        pintarPuntos();
+        const titulo = document.getElementById("realizadosTitulo");
+        if (titulo) titulo.textContent = "Salidas " + punto.desde;
 
         if (badge) {
             badge.textContent = String(faltan.length);
@@ -3528,8 +3658,8 @@
             badge.title = faltan.length + " sin pasajeros";
         }
         if (subtitle) {
-            subtitle.textContent = realizadosListo
-                ? `Hoy salieron ${salidas.length} bus${salidas.length === 1 ? "" : "es"} del aeropuerto · ` +
+            subtitle.textContent = listo
+                ? `Hoy ${salidas.length === 1 ? "salió 1 bus" : "salieron " + salidas.length + " buses"} ${punto.desde} · ` +
                   `${totalPas} pasajero${totalPas === 1 ? "" : "s"} · faltan ${faltan.length}`
                 : "Cargando las salidas...";
         }
@@ -3545,9 +3675,9 @@
         }
         if (!visibles.length) {
             const txt = q ? "No hay resultados para su búsqueda"
-                : !realizadosListo ? "Cargando las salidas..."
+                : !listo ? "Cargando las salidas " + punto.desde + "..."
                 : realizadosFiltroActivos ? "No falta ningún bus: todos tienen los pasajeros puestos"
-                : "Hoy no ha salido ningún bus del aeropuerto";
+                : "Hoy no ha salido ningún bus " + punto.desde;
             box.innerHTML = `<div class="loading">${escapeHtml(txt)}</div>`;
             if (pager) pager.hidden = true;
             return;
@@ -3614,13 +3744,13 @@
         }).join(" ") + (recientes.length > 4 ? ` <span class="af-mas">y ${recientes.length - 4} más</span>` : "");
         aviso.querySelector(".af-txt").innerHTML =
             `<strong>Faltan pasajeros por colocar:</strong> ` +
-            `${recientes.length === 1 ? "1 bus salió" : recientes.length + " buses salieron"} del aeropuerto sin anotar ` +
+            `${recientes.length === 1 ? "1 bus salió" : recientes.length + " buses salieron"} ${puntoActual().desde} sin anotar ` +
             `en las últimas 2 horas. ${lista}`;
     }
 
     // ---- La ventana "Colocar pasajeros" (v1.31.0: sin vuelos, solo el número) ----
     function abrirColocar(id) {
-        const r = realizados.find(function (x) { return x.id === id; });
+        const r = buscarSalida(id);   // v1.34.0: del aeropuerto o del punto escogido
         if (!r) return;
         pasSalida = r;
         const num = document.getElementById("pasNum");
@@ -3765,7 +3895,7 @@
                 if (r.estado === "ok") {
                     quitarPendiente(p);
                     algunoOk = true;
-                    const s = realizados.find(function (x) { return String(x.id) === String(p.despacho); });
+                    const s = buscarSalida(p.despacho);   // v1.34.0
                     if (s) { s.pasajeros = Number(p.pasajeros); s.gestor = p.nombre || "Usted"; }
                 } else if (r.estado === "rechazado") {
                     quitarPendiente(p);
@@ -3785,7 +3915,7 @@
         pintarPendientes();
         renderRealizados();
         if (salir) { sacarGestor(salir); return resultado; }
-        if (algunoOk) cargarRealizados();
+        if (algunoOk) { if (puntoGestor === "aeropuerto") cargarRealizados(); else cargarSalidasPunto(); }   // v1.34.0
         return resultado;
     }
 
@@ -3851,7 +3981,8 @@
             showToast("ok", n ? `Listo: ${n} pasajero${n === 1 ? "" : "s"} en el bus ${bus}` : `Listo: el bus ${bus} salió vacío`);
             renderRealizados();
             pintarPendientes();
-            cargarRealizados();
+            if (puntoGestor === "aeropuerto") cargarRealizados(); else cargarSalidasPunto();   // v1.34.0
+            gestorPedido.resumen = 0;
             if (pendientes.length) enviarPendientes();   // había otros esperando: también salen
             return;
         }
@@ -3864,7 +3995,8 @@
 
 
     // ---- v1.32.0: el Excel de un día (una fila por cada salida del aeropuerto, y un resumen por itinerario) ----
-    const RPC_GESTOR_DIA = "aeropuerto_gestor_dia";
+    const RPC_GESTOR_DIA = "gestores_pasajeros_dia";          // v1.34.0: los 4 puntos (SQL v22.7)
+    const RPC_GESTOR_DIA_AEROPUERTO = "aeropuerto_gestor_dia";  // el de antes (solo el aeropuerto), por si falta la nueva
     const EXCEL_DESDE = "2026-11-12";      // desde ese día los gestores ponen los pasajeros en la casilla del despacho
     const EXCEL_DIAS_ATRAS = 92;           // lo mismo que deja la base
 
@@ -3916,22 +4048,33 @@
         }
     }
 
+    // v1.34.0: el punto de una salida (el que manda la base o el de su itinerario)
+    function puntoDeSalida(r) {
+        const id = String(r.itinerario_id || "");
+        return PUNTOS_GESTOR.find(function (p) { return p.id === r.punto; }) ||
+            PUNTOS_GESTOR.find(function (p) { return p.itins.indexOf(id) >= 0; }) || null;
+    }
+
     function libroPasajeros(dia, filas) {
         const X = window.XlsxSimple;
         const salidas = filas.slice().sort(function (a, b) { return new Date(a.created_at) - new Date(b.created_at); });
         const numero = function (v) { return /^\d+$/.test(String(v || "")) ? Number(v) : (v || ""); };
+        const nombrePunto = function (r) { const p = puntoDeSalida(r); return p ? p.nombre : ""; };
         const datos = salidas.map(function (r) {
             const puesto = pasajerosPuestos(r);
             const n = Number(r.pasajeros) || 0;
             const itin = itinerarioDe(r);
             return [
-                X.serialDia(dia), X.serialHora(r.created_at), numero(r.interno), r.placa || "", numero(itin.id), itin.nombre,
-                destinoDe(r), puesto ? n : null, !puesto ? "Falta" : (n ? "Con pasajeros" : "Salió vacío"),
+                X.serialDia(dia), X.serialHora(r.created_at), nombrePunto(r), numero(r.interno), r.placa || "",
+                numero(itin.id), itin.nombre, destinoDe(r), puesto ? n : null,
+                !puesto ? "Falta" : (n ? "Con pasajeros" : "Salió vacío"),
                 r.gestor || "", r.anotado_en ? X.serialFechaHora(r.anotado_en) : null, Number(r.cambios) || null,
             ];
         });
 
-        const orden = ["4501", "4503", "4507", "4413", "3385"];
+        // el resumen: por punto (en el orden de los botones) y dentro, por itinerario
+        const orden = [];
+        PUNTOS_GESTOR.forEach(function (p) { p.itins.forEach(function (id) { orden.push(id); }); });
         const grupos = {};
         salidas.forEach(function (r) {
             const id = String(r.itinerario_id || "");
@@ -3947,20 +4090,21 @@
             const pas = g.reduce(function (s, r) { return s + (pasajerosPuestos(r) ? Number(r.pasajeros) || 0 : 0); }, 0);
             t.salidas += g.length; t.con += con; t.vacio += vacio; t.faltan += g.length - con - vacio; t.pasajeros += pas;
             const itin = itinerarioDe(g[0]);
-            return [numero(itin.id), itin.nombre, destinoDe(g[0]), g.length, con, vacio, g.length - con - vacio, pas,
-                    con + vacio ? pas / (con + vacio) : null];
+            return [nombrePunto(g[0]), numero(itin.id), itin.nombre, destinoDe(g[0]), g.length, con, vacio,
+                    g.length - con - vacio, pas, con + vacio ? pas / (con + vacio) : null];
         });
-        const total = ["Total", "", "", t.salidas, t.con, t.vacio, t.faltan, t.pasajeros,
+        const total = ["Total", "", "", "", t.salidas, t.con, t.vacio, t.faltan, t.pasajeros,
                        t.con + t.vacio ? t.pasajeros / (t.con + t.vacio) : null];
 
         return X.libro({
-            titulo: "Pasajeros del aeropuerto " + diaBonito(dia),
+            titulo: "Pasajeros de los gestores " + diaBonito(dia),
             hojas: [
                 {
                     nombre: "Salidas",
                     columnas: [
                         { titulo: "Día", ancho: 11, tipo: "fecha" },
                         { titulo: "Hora de salida", ancho: 15, tipo: "hora" },
+                        { titulo: "Punto", ancho: 25, tipo: "texto" },
                         { titulo: "Bus", ancho: 7, tipo: "entero" },
                         { titulo: "Placa", ancho: 10, tipo: "texto" },
                         { titulo: "Itinerario", ancho: 11, tipo: "entero" },
@@ -3977,6 +4121,7 @@
                 {
                     nombre: "Resumen",
                     columnas: [
+                        { titulo: "Punto", ancho: 25, tipo: "texto" },
                         { titulo: "Itinerario", ancho: 11, tipo: "entero" },
                         { titulo: "Nombre del itinerario", ancho: 40, tipo: "texto" },
                         { titulo: "Va a", ancho: 16, tipo: "texto" },
@@ -4024,7 +4169,11 @@
         btn.disabled = true;
         btn.textContent = "Preparando...";
         try {
-            const { data, error } = await client.rpc(RPC_GESTOR_DIA, { p_dni: gestorYo.dni, p_fecha: dia });
+            let { data, error } = await client.rpc(RPC_GESTOR_DIA, { p_dni: gestorYo.dni, p_fecha: dia });
+            // v1.34.0: si la base todavía no tiene la función de los 4 puntos, sale el de antes (solo el aeropuerto)
+            if (error && /PGRST202|Could not find the function/i.test(String(error.code || "") + " " + String(error.message || ""))) {
+                ({ data, error } = await client.rpc(RPC_GESTOR_DIA_AEROPUERTO, { p_dni: gestorYo.dni, p_fecha: dia }));
+            }
             if (error) throw error;
             if (data && (data.no_es || data.no_gestor)) {
                 cerrarExcel();
@@ -4034,11 +4183,11 @@
             if (!data || !data.ok) throw new Error((data && data.error) || "La base no respondió");
             const filas = (data.filas || []).filter(function (r) { return !canceladoDeVerdad(r); });
             if (!filas.length) {
-                err.textContent = `El ${diaBonito(dia)} no salió ningún bus del aeropuerto.`;
+                err.textContent = `El ${diaBonito(dia)} no salió ningún bus.`;
                 err.hidden = false;
                 return;
             }
-            bajarArchivo(libroPasajeros(dia, filas), `Pasajeros aeropuerto ${dia}.xlsx`);
+            bajarArchivo(libroPasajeros(dia, filas), `Pasajeros gestores ${dia}.xlsx`);
             cerrarExcel();
             showToast("ok", `Listo: el Excel del ${diaBonito(dia)} con ${filas.length} salida${filas.length === 1 ? "" : "s"}`);
         } catch (e) {
@@ -4106,6 +4255,13 @@
         // v1.33.0: al volver a la app ya no se pide aquí (lo hace refrescarGestor con lo pendiente)
         const btnEnviar = document.getElementById("avisoPendientesEnviar");
         if (btnEnviar) btnEnviar.addEventListener("click", function () { envioEspera = 10000; enviarPendientes(); });
+        // v1.34.0: los botones de los puntos
+        const boxPuntos = document.getElementById("puntosGestor");
+        if (boxPuntos) boxPuntos.addEventListener("click", function (ev) {
+            const b = ev.target.closest("[data-punto]");
+            if (b) cambiarPunto(b.getAttribute("data-punto"));
+        });
+        pintarPuntos();
         pintarPendientes();
     }
 

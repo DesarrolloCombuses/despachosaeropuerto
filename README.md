@@ -44,6 +44,13 @@ La misma app para los **gestores del aeropuerto**, con el mismo código (`window
   - Para todos (también el despachador): al reconectar la conexión en vivo, el aviso "CLOSED" del canal viejo ya no se
     toma como una caída nueva (antes eso dejaba la app reconectando y bajando todo cada 2 s para siempre), y una carga
     que sí funciona ya no pone la espera en 2 s mientras la conexión en vivo siga caída.
+- **Los otros puntos (v1.34.0)**. Además de las bajadas del aeropuerto, los gestores ponen los pasajeros de las
+  **subidas al aeropuerto** de **Terminal del Norte** (itinerario 4500), **Exposiciones** (4502) y **CC San Diego /
+  Almacentro** (4504 y 4505). En *Salidas*, arriba, se escoge el punto (queda guardado en el celular) y cada botón
+  dice cuántas salidas le faltan. Todo lo demás es igual: Colocar/Cambiar de 0 a 19, el aviso de las que faltan en
+  las últimas 2 horas (del punto escogido) y el guardado sin señal. Sale de `aeropuerto_gestor_datos` con
+  `salidas_<punto>` y `resumen` (SQL v22.7); el Excel del día trae los 4 puntos con la columna *Punto* y el
+  resumen por punto e itinerario (`gestores_pasajeros_dia`; si la base todavía no la tiene, sale el de antes).
 - **Se instala en el celular** como app aparte, "Gestores JMC", con ícono verde (`manifest-gestores.webmanifest`,
   `icons/gestores-*`). En Android sale el aviso "Instalar"; en el iPhone, la ayuda de "Compartir → Agregar a inicio".
 
