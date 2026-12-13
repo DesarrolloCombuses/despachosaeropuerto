@@ -1,0 +1,27 @@
+/* ============================================================================
+   Conductor del bus según el biométrico (v1.35.0, 13-dic-2026)
+   ----------------------------------------------------------------------------
+   Nota debajo del conductor en "Asignar itinerario" y en el despacho manual:
+   quién marcó entrada en el biométrico con ese bus (verde), el programado
+   cuando nadie ha marcado (amarillo) o solo información (gris).
+   Archivo aparte: quitando la línea que lo carga, todo se ve como antes.
+   ============================================================================ */
+.bio-nota {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    border: 1px solid transparent;
+}
+.bio-nota[hidden] { display: none; }
+.bio-nota.bio-cargando { background: #e2e8f0; color: #475569; }
+.bio-nota.bio-ok { background: #dcfce7; color: #166534; border-color: #86efac; }
+.bio-nota.bio-aviso { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+.bio-nota.bio-info { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
+#assignUsarSonar { margin-top: 8px; }
+/* La clase .btn pone display:inline-flex y eso le gana a "hidden": sin esto el
+   botón "Usar el de Sonar" y el "Asignar" (bus sin conductor) se veían igual. */
+#assignUsarSonar[hidden],
+#assignSubmit[hidden] { display: none; }

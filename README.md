@@ -56,6 +56,20 @@ La misma app para los **gestores del aeropuerto**, con el mismo código (`window
 - **Se instala en el celular** como app aparte, "Gestores JMC", con ícono verde (`manifest-gestores.webmanifest`,
   `icons/gestores-*`). En Android sale el aviso "Instalar"; en el iPhone, la ayuda de "Compartir → Agregar a inicio".
 
+## Conductor del bus según el biométrico (v1.35.0)
+
+Al abrir **Asignar** en la lista, y al escoger el bus en el **despacho manual**, la app le pregunta a Supabase
+(`conductor_del_bus`, solo lectura) quién va en el bus:
+
+1. el último que **marcó entrada en el biométrico** con ese bus (cuando marca el siguiente, él toma el bus);
+2. si nadie ha marcado, el **programado** a esa hora;
+3. si tampoco, el que tiene Sonar (solo se informa).
+
+En los casos 1 y 2 se despacha con ese conductor, aunque Sonar tenga a otro o a nadie (ya no hace falta mandar el
+bus al despacho manual cuando Sonar no trae conductor). Si Sonar tenía a otro, sale el botón **Usar el de Sonar**.
+En el despacho manual solo se llena si el campo está vacío o lo llenó la app. Si la consulta falla o tarda más de
+4 s, todo queda como antes. Estilos en `css/conductor-biometrico.css`.
+
 ## Pantalla Nutibara (`nutibara/`)
 
 La pantalla del televisor de la **Terminal Nutibara**: los buses del 4503 (Aeropuerto → Túnel → Exposiciones →
@@ -158,6 +172,7 @@ web/
 ├── css/gestores.css            Estilos que solo usa gestores.html
 ├── js/excel-xlsx.js            Arma el Excel (.xlsx) del día en la versión de los gestores
 ├── css/style.css               Estilos
+├── css/conductor-biometrico.css  Nota del conductor según el biométrico al despachar (v1.35.0)
 ├── js/config.js                Credenciales Supabase
 ├── nutibara/                   Pantalla del televisor de la Terminal Nutibara (en cuánto llega cada bus)
 └── js/main.js                  Lógica (carga + render + realtime)

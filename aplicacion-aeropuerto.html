@@ -37,6 +37,7 @@
     <link rel="stylesheet" href="css/sin-conductor.css">
 <link rel="stylesheet" href="css/ya-en-la-lista.css">
 <link rel="stylesheet" href="css/vuelos-pasajeros.css">
+<link rel="stylesheet" href="css/conductor-biometrico.css">
 
     <!-- CSS crítico inline: pinta el splash mientras el resto del CSS llega -->
     <style>
@@ -357,6 +358,9 @@
                             Ir a despacho manual
                         </button>
                     </div>
+                    <!-- v1.35.0: quién va según el biométrico (ver conductorDelBusEnAsignar en main.js) -->
+                    <div id="assignBio" class="bio-nota" role="status" hidden></div>
+                    <button type="button" class="btn btn-ghost" id="assignUsarSonar" hidden>Usar el de Sonar</button>
                 </div>
                 <div class="form-row">
                     <label for="assignItin">Itinerario</label>
@@ -410,6 +414,7 @@
                             <input id="manualConductor" type="text" placeholder="Buscar nombre o cédula..." autocomplete="off" required>
                             <div class="combobox-list" role="listbox" hidden></div>
                         </div>
+                        <div id="manualBio" class="bio-nota" role="status" hidden></div>
                     </div>
                 </div>
                 <!-- Si el bus ya está en la lista de espera (v1.28.1): ver avisarSiEstaEnLista() en main.js -->

@@ -1126,6 +1126,204 @@
         });
     }
 
+    // ============== Conductor del bus según el biométrico (v1.35.0, 13-dic-2026) ==============
+    // Al abrir "Asignar" (y al escoger el bus en el despacho manual) se le pregunta a Supabase
+    // (conductor_del_bus, solo lectura) quién va en el bus:
+    // 1) el último que marcó ENTRADA en el biométrico con ese bus (cuando marca el siguiente, él toma el bus);
+    // 2) si nadie ha marcado, el programado a esa hora; 3) si tampoco, el que tiene Sonar (solo se informa).
+    // En 1 y 2 se despacha con ese conductor aunque Sonar tenga a otro o a nadie; si Sonar tenía a otro,
+    // el despachador puede volver a él con "Usar el de Sonar". Si la consulta falla o tarda más de 4 s,
+    // todo queda exactamente como antes.
+    const CONDUCTOR_DEL_BUS_RPC = "conductor_del_bus";
+    const CONDUCTOR_DEL_BUS_ESPERA_MS = 4000;
+    let assignBioSeq = 0;
+    let assignConfirmando = false;
+    let manualBioSeq = 0;
+    let manualBioAuto = "";
+    let manualBioInterno = "";
+
+    async function consultarConductorDelBus(interno) {
+        const k = String(interno == null ? "" : interno).trim();
+        if (!k) return { ok: false };
+        try {
+            const pedido = client.rpc(CONDUCTOR_DEL_BUS_RPC, { p_interno: k });
+            const espera = new Promise(function (resolve) {
+                setTimeout(function () {
+                    resolve({ data: null, error: { message: "tardó demasiado" } });
+                }, CONDUCTOR_DEL_BUS_ESPERA_MS);
+            });
+            const res = await Promise.race([pedido, espera]);
+            if (res.error) return { ok: false, error: res.error.message || "consulta fallida" };
+            const fila = Array.isArray(res.data) ? (res.data[0] || null) : (res.data || null);
+            return { ok: true, fila: fila };
+        } catch (err) {
+            return { ok: false, error: (err && err.message) || "consulta fallida" };
+        }
+    }
+
+    function horaCortaBio(ts) {
+        const m = String(ts || "").match(/(\d{2}:\d{2})/);
+        return m ? m[1] : "";
+    }
+
+    // Qué hacer y qué decir: { drId, nombre, tipo: ok | aviso | info, texto }.
+    function leerConductorDelBus(res) {
+        if (!res || !res.ok) {
+            return { drId: "", nombre: "", tipo: "info", texto: "Biométrico: no se pudo consultar. Revise el conductor." };
+        }
+        const f = res.fila;
+        if (!f) return { drId: "", nombre: "", tipo: "info", texto: "Biométrico: este bus no aparece en la consulta. Revise el conductor." };
+        const nombre = String(f.nombre || "").trim();
+        const drId = String(f.dr_id || "").trim();
+        const turno = f.turno ? " (turno " + f.turno + ")" : "";
+        const extras = String(f.aviso || "").split(". ").map(function (s) { return s.trim(); }).filter(function (s) {
+            return s && !/^No está en Sonar/.test(s) && !/^Nadie ha marcado entrada/.test(s) &&
+                !/^Nadie marcó ni está programado/.test(s) && !/^Sin conductor/.test(s);
+        });
+        const cola = extras.length ? " Ojo: " + extras.join(". ") + "." : "";
+        if (f.segun === "marca") {
+            if (!drId) {
+                return { drId: "", nombre: nombre, tipo: "aviso",
+                    texto: "Biométrico: " + (nombre || "el conductor") + " marcó entrada en este bus a las " + horaCortaBio(f.desde) +
+                        turno + ", pero no está en Sonar: escoja el conductor a mano." + cola };
+            }
+            return { drId: drId, nombre: nombre, tipo: "ok",
+                texto: "Biométrico: " + nombre + " marcó entrada en este bus a las " + horaCortaBio(f.desde) + turno + "." + cola };
+        }
+        if (f.segun === "programacion") {
+            if (!drId) {
+                return { drId: "", nombre: nombre, tipo: "aviso",
+                    texto: "Biométrico: nadie ha marcado entrada en este bus. El programado es " + (nombre || "un conductor") + turno +
+                        ", pero no está en Sonar: escoja el conductor a mano." + cola };
+            }
+            return { drId: drId, nombre: nombre, tipo: "aviso",
+                texto: "Biométrico: nadie ha marcado entrada en este bus. Va el programado: " + nombre + turno +
+                    ", entra a las " + horaCortaBio(f.desde) + "." + cola };
+        }
+        if (f.segun === "sonar") {
+            return { drId: "", nombre: "", tipo: "info",
+                texto: "Biométrico: nadie ha marcado ni hay programado a esta hora. Sonar tiene a " + (nombre || f.dr_id || "un conductor") + "." };
+        }
+        return { drId: "", nombre: "", tipo: "aviso", texto: "Biométrico: " + String(f.aviso || "sin conductor").replace(/\.$/, "") + "." };
+    }
+
+    function pintarNotaBio(el, nota) {
+        if (!el) return;
+        el.classList.remove("bio-cargando", "bio-ok", "bio-aviso", "bio-info");
+        if (!nota) { el.hidden = true; el.textContent = ""; return; }
+        el.classList.add(nota.tipo === "cargando" ? "bio-cargando" : "bio-" + nota.tipo);
+        el.textContent = nota.texto;
+        el.hidden = false;
+    }
+
+    // Pone el conductor con el que sale el despacho desde "Asignar" (o lo quita si no hay).
+    function ponerConductorAsignar(drId, texto) {
+        const estatico = document.getElementById("assignDriver");
+        const sinConductor = document.getElementById("assignSinConductor");
+        const boton = document.getElementById("assignSubmit");
+        if (drId) {
+            estatico.hidden = false;
+            estatico.textContent = texto;
+            sinConductor.hidden = true;
+            boton.hidden = false;
+        } else {
+            estatico.hidden = true;
+            sinConductor.hidden = false;
+            boton.hidden = true;
+        }
+        boton.dataset.driverId = drId || "";
+    }
+
+    function conductorDelBusEnAsignar(row, drvSonar) {
+        const seq = ++assignBioSeq;
+        const nota = document.getElementById("assignBio");
+        const volver = document.getElementById("assignUsarSonar");
+        if (volver) volver.hidden = true;
+        pintarNotaBio(nota, { tipo: "cargando", texto: "Biométrico: consultando quién va en el bus…" });
+        consultarConductorDelBus(row.interno).then(function (res) {
+            const modal = document.getElementById("assignModal");
+            if (seq !== assignBioSeq || !modal || modal.hidden) return;
+            const n = leerConductorDelBus(res);
+            if (n.drId && n.drId === drvSonar) {
+                n.texto += " Es el mismo que tiene Sonar.";
+            } else if (n.drId && assignConfirmando) {
+                n.tipo = "aviso";
+                n.texto += " Llegó mientras confirmaba: no se cambió el conductor.";
+            } else if (n.drId) {
+                const quien = conductorPorDrId(n.drId);
+                ponerConductorAsignar(n.drId, (quien ? quien.nombre : (n.nombre || "Conductor")) + " · ID " + n.drId);
+                if (drvSonar) {
+                    const deSonar = conductorPorDrId(drvSonar);
+                    const nomSonar = deSonar ? deSonar.nombre : "ID " + drvSonar;
+                    n.texto += " Se despacha con él (Sonar tenía a " + nomSonar + ").";
+                    if (volver) {
+                        volver.textContent = "Usar el de Sonar: " + nomSonar;
+                        volver.dataset.driverId = drvSonar;
+                        volver.dataset.texto = deSonar ? (deSonar.nombre + " · ID " + drvSonar) : drvSonar;
+                        volver.hidden = false;
+                    }
+                } else {
+                    n.texto += " Se despacha con él (Sonar no tenía a nadie).";
+                }
+            }
+            pintarNotaBio(nota, n);
+        });
+    }
+
+    // Despacho manual: solo escribe el conductor si el campo está vacío o lo llenó la app.
+    function conductorDelBusEnManual(v) {
+        const nota = document.getElementById("manualBio");
+        const interno = v && v.interno != null ? String(v.interno).trim() : "";
+        const inputCond = document.getElementById("manualConductor");
+        // Si el conductor lo había puesto la app para otro bus, se quita: no se queda el del bus anterior.
+        function quitarElDeLaApp() {
+            if (manualBioAuto && inputCond.value.trim() === manualBioAuto) {
+                inputCond.value = "";
+                actualizarCamposConductor();
+            }
+            manualBioAuto = "";
+        }
+        if (!interno) {
+            manualBioSeq++;
+            manualBioInterno = "";
+            quitarElDeLaApp();
+            pintarNotaBio(nota, null);
+            return;
+        }
+        if (interno === manualBioInterno) return;   // ya se preguntó por este bus
+        manualBioInterno = interno;
+        const seq = ++manualBioSeq;
+        quitarElDeLaApp();
+        const antes = inputCond.value.trim();
+        const puedeEscribir = !antes;
+        pintarNotaBio(nota, { tipo: "cargando", texto: "Biométrico: consultando quién va en el bus…" });
+        consultarConductorDelBus(interno).then(function (res) {
+            const modal = document.getElementById("manualModal");
+            if (seq !== manualBioSeq || !modal || modal.hidden) return;
+            const n = leerConductorDelBus(res);
+            if (n.drId) {
+                const c = conductorPorDrId(n.drId);
+                const actual = inputCond.value.trim();
+                const idActual = document.getElementById("manualDriverId").value.trim();
+                if (idActual === n.drId) {
+                    n.texto += " Quedó escogido.";
+                } else if (!c) {
+                    n.tipo = "aviso";
+                    n.texto += " No está en la lista de conductores de esta app (ID " + n.drId + "): escójalo a mano.";
+                } else if (puedeEscribir && actual === antes) {
+                    inputCond.value = c.nombre;
+                    manualBioAuto = c.nombre;
+                    actualizarCamposConductor();
+                    n.texto += " Quedó escogido.";
+                } else {
+                    n.tipo = "aviso";
+                    n.texto += " Usted escribió otro conductor.";
+                }
+            }
+            pintarNotaBio(nota, n);
+        });
+    }
+
     // ============== Modal asignar itinerario ==============
 
     // El conductor del despacho.
@@ -1197,6 +1395,7 @@
         document.getElementById("assignSubmit").dataset.vehicleId = row.vehicle_id || "";
         document.getElementById("assignSubmit").dataset.driverId = drvFila;
         modal.hidden = false;
+        conductorDelBusEnAsignar(row, drvFila);   // v1.35.0: el del biométrico, si lo hay
     }
 
     function closeAssignModal() {
@@ -1243,6 +1442,7 @@
             <div><strong>Itinerario:</strong> ${escapeHtml(itinObj?.nombre || itinerary)}</div>
             ${observaciones ? `<div><strong>Observación:</strong> ${escapeHtml(observaciones)}</div>` : ""}
         `;
+        assignConfirmando = true;
         const okDespachar = await mostrarConfirmacion({
             titulo: "Confirmar despacho",
             mensaje: "Se enviará la orden a Sonar y quedará registrada en Despachos realizados.",
@@ -1251,6 +1451,7 @@
             textoCancelar: "Revisar",
             tipo: "info",
         });
+        assignConfirmando = false;
         if (!okDespachar) return;
 
         errorBox.hidden = true;
@@ -1337,6 +1538,17 @@
                     // El foco va al conductor, que es lo único que falta.
                     document.getElementById("manualConductor").focus();
                 }
+            });
+        }
+        // v1.35.0: volver al conductor que tiene Sonar si el despachador no está de acuerdo con el biométrico.
+        const usarSonar = document.getElementById("assignUsarSonar");
+        if (usarSonar) {
+            usarSonar.addEventListener("click", function () {
+                assignBioSeq++;   // cualquier respuesta pendiente ya no cambia nada
+                ponerConductorAsignar(usarSonar.dataset.driverId || "", usarSonar.dataset.texto || "");
+                usarSonar.hidden = true;
+                pintarNotaBio(document.getElementById("assignBio"),
+                    { tipo: "aviso", texto: "Se despacha con el conductor que tiene Sonar, como usted lo escogió." });
             });
         }
     }
@@ -3142,6 +3354,7 @@
         const v = buscarVehiculoPorInterno(inputInterno.value);
         inputMid.value = v ? v.mid : "";
         avisarSiEstaEnLista();
+        conductorDelBusEnManual(v);   // v1.35.0
     }
 
     function actualizarCamposConductor() {
@@ -3171,6 +3384,10 @@
         document.getElementById("manualBase").value = "";
         document.getElementById("manualConductor").value = "";
         document.getElementById("manualDriverId").value = "";
+        manualBioSeq++;
+        manualBioAuto = "";
+        manualBioInterno = "";
+        pintarNotaBio(document.getElementById("manualBio"), null);
         document.getElementById("manualObs").value = "";
         document.getElementById("manualError").hidden = true;
         const cajaLista = document.getElementById("manualEnLista");
