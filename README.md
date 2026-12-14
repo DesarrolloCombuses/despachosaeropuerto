@@ -162,6 +162,22 @@ Si alguien intentara escribir desde la web, Supabase rechaza con 401.
 - **@supabase/supabase-js v2** — cliente Supabase con Realtime.
 - HTML + CSS + JS vanilla, sin frameworks ni build.
 
+## Sacar y añadir buses a la lista, con el motivo (v1.36.0)
+
+En **Llegadas** (pestaña Listas), cada bus tiene el botón **⊖ Sacar** (reemplaza a "Ocultar") y arriba está
+**Añadir bus a la lista**. Los dos piden el **motivo** y una **nota obligatoria**: el conductor los ve en su portal.
+
+- **Sacar**: el bus sale de la lista para todos (esta app, Control y el portal), no solo de esta pantalla. El programa
+  no lo puede volver a meter por esa misma llegada; si se va y vuelve a llegar, entra solo, de último.
+- **Añadir**: mete un bus que no está (GPS dañado, el sistema no lo metió, lo sacaron por error) o lo **cambia de
+  puesto** si ya está (prelación): *de primero en su grupo*, *después de* otro bus o *a la hora en que llegó*. Entra en
+  menos de un minuto (lo pasa el vigilante de la tarjeta, en el PC de la oficina).
+- **Cambios a mano de hoy** (abajo de la lista): quién sacó o añadió, a qué hora, el motivo y **Deshacer**.
+
+Lo hace la base de datos (SQL v23, `enturnes/sql/fila_cambios_aeropuerto.sql`): `fila_sacar`, `fila_anadir`,
+`fila_deshacer` y `fila_cambios`; pueden los que han despachado en los últimos 30 días y los revisores de Control.
+Si la base no tiene la v23, los botones no salen y queda "Ocultar" como antes. Estilos en `css/cambios-lista.css`.
+
 ## Archivos
 
 ```
@@ -173,6 +189,7 @@ web/
 ├── js/excel-xlsx.js            Arma el Excel (.xlsx) del día en la versión de los gestores
 ├── css/style.css               Estilos
 ├── css/conductor-biometrico.css  Nota del conductor según el biométrico al despachar (v1.35.0)
+├── css/cambios-lista.css       Sacar / añadir buses a la lista con el motivo (v1.36.0)
 ├── js/config.js                Credenciales Supabase
 ├── nutibara/                   Pantalla del televisor de la Terminal Nutibara (en cuánto llega cada bus)
 └── js/main.js                  Lógica (carga + render + realtime)

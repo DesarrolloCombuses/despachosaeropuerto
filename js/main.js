@@ -207,6 +207,487 @@
     let turnosLoading = false;
     const CANCEL_WINDOW_MS = 60 * 60 * 1000; // 1 hora
 
+    // ============== Sacar y añadir buses a la lista, con el motivo (v1.36.0, 14-dic-2026) ==============
+    // "Sacar" reemplaza a "Ocultar": antes el bus solo se escondía en ESTA pantalla y el portal del conductor, Control
+    // y el programa lo seguían viendo. Ahora se saca de la lista de verdad (SQL v23: fila_sacar): sale para todos, el
+    // programa no lo puede volver a meter por esa misma llegada (si se va y vuelve, entra solo, de último) y
+    // "Deshacer" lo devuelve a su puesto en menos de un minuto.
+    // "Añadir" mete un bus que no está (fila_anadir; el vigilante de la tarjeta lo pasa a la lista en menos de un
+    // minuto) o cambia de puesto a uno que ya está: de primero en su grupo (prelación), después de otro bus o a la
+    // hora en que llegó. Siempre con el motivo escrito: el conductor lo ve en su portal.
+    // Si la base no tiene la v23, los botones no salen y todo queda como antes.
+    const CAMBIOS_PUNTO = "Aeropuerto";
+    const SUBIDAS_AEROPUERTO = [
+        { id: "4505", nombre: "Almacentro-Tunel-Aeropuerto" },
+        { id: "4504", nombre: "ccsandiego-tunel-aeropuerto" },
+        { id: "4502", nombre: "Nutibara-exposiciones-tunel-aeropuerto" },
+        { id: "4500", nombre: "Terminalnorte-autopista-aeropuerto" },
+        { id: "3395", nombre: "San Diego-Aeropuerto-Variante Palmas" },
+        { id: "3387", nombre: "Nutibara-Aeropuerto-Autopista" },
+        { id: "3394", nombre: "Nutibara-Aeropuerto-Variante Palmas" },
+    ];
+    const MOTIVOS_SACAR = [
+        ["dano", "Daño mecánico"],
+        ["fuera_de_servicio", "Sale de servicio / fin de turno"],
+        ["cambio_conductor", "Cambio de conductor"],
+        ["despachado_radio", "Ya salió (despachado por radio)"],
+        ["no_esta", "No está en el aeropuerto"],
+        ["otro", "Otro motivo"],
+    ];
+    const MOTIVOS_ANADIR = [
+        ["prelacion", "Prelación"],
+        ["gps_danado", "GPS dañado"],
+        ["no_lo_metio", "El sistema no lo metió"],
+        ["sacado_por_error", "Lo sacaron por error"],
+        ["otro", "Otro motivo"],
+    ];
+    let cambios = [];          // fila_cambios: lo que se sacó y se añadió en las últimas 18 horas
+    let cambiosOk = null;      // null: todavía no se sabe; false: la base no tiene la v23 (no salen los botones)
+    let cambiosTimer = null;
+    let cambiosUltima = 0;
+
+    function textoMotivo(lista, codigo) {
+        const m = lista.find(function (x) { return x[0] === codigo; });
+        return m ? m[1] : (codigo === "movido" ? "Cambio de puesto" : String(codigo || ""));
+    }
+
+    function nombreSubida(id) {
+        const s = SUBIDAS_AEROPUERTO.find(function (x) { return x.id === String(id || ""); });
+        return s ? s.nombre : String(id || "");
+    }
+
+    function idSubida(row) {
+        if (!row) return "";
+        const id = String(row.itinerario_id || "").trim();
+        if (SUBIDAS_AEROPUERTO.some(function (x) { return x.id === id; })) return id;
+        const nombre = String(row.itinerario || "").trim().toLowerCase();
+        const s = SUBIDAS_AEROPUERTO.find(function (x) { return x.nombre.toLowerCase() === nombre; });
+        return s ? s.id : "";
+    }
+
+    function internoLimpio(v) {
+        return String(v == null ? "" : v).trim().replace(/^0+/, "");
+    }
+
+    function rowDelBus(interno) {
+        const k = internoLimpio(interno);
+        return rows.find(function (r) { return internoLimpio(r.interno) === k; }) || null;
+    }
+
+    // El añadido a mano que sigue en la lista, para la etiqueta "a mano · Prelación" de la tabla.
+    function anadidoVivo(interno) {
+        const k = internoLimpio(interno);
+        return cambios.find(function (c) {
+            return c.tipo === "anadido" && internoLimpio(c.interno) === k && (c.estado === "en_fila" || c.estado === "pedido");
+        }) || null;
+    }
+
+    function etiquetaAMano(r) {
+        if (!r || r.llegada_tipo !== "a_mano") return "";
+        const c = anadidoVivo(r.interno);
+        const motivo = c ? textoMotivo(MOTIVOS_ANADIR, c.motivo) : "";
+        const titulo = c ? motivo + (c.nota ? ": " + c.nota : "") : "Añadido a mano";
+        return `<span class="tag-mano" title="${escapeHtml(titulo)}">a mano${motivo ? " · " + escapeHtml(motivo) : ""}</span>`;
+    }
+
+    function botonSacar(r) {
+        if (GESTOR || !cambiosOk) return "";
+        return `<button type="button" class="btn-icon-hide btn-sacar" data-action="sacar"
+                    data-interno="${escapeHtml(r.interno || "")}"
+                    title="Sacar de la lista" aria-label="Sacar el bus ${escapeHtml(r.interno || "")} de la lista">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/>
+                        <path d="M8 12h8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+                    </svg>
+                </button>`;
+    }
+
+    async function cargarCambios() {
+        if (GESTOR || !navigator.onLine) return;
+        cambiosUltima = Date.now();
+        try {
+            const { data, error } = await client.rpc("fila_cambios", { p_punto: CAMBIOS_PUNTO, p_horas: 18 });
+            if (error) throw error;
+            cambios = data || [];
+            cambiosOk = true;
+            renderChipsAndTable();      // los botones de sacar y las etiquetas "a mano · motivo"
+        } catch (err) {
+            const t = String((err && (err.code || "")) + " " + (err && err.message || ""));
+            if (/PGRST202|42883|does not exist|Could not find the function/i.test(t)) {
+                cambiosOk = false;                          // la base no tiene la v23: todo como antes
+            } else {
+                console.warn("No se pudieron leer los cambios de la lista:", err);   // se queda con lo último que leyó
+            }
+        }
+        const barra = document.getElementById("cambiosBarra");
+        if (barra) barra.hidden = !cambiosOk;
+        renderCambios();
+    }
+
+    // Después de cada cambio de la lista (en vivo), pero no más de una vez cada 8 s.
+    function programarCargarCambios() {
+        if (GESTOR || cambiosTimer) return;
+        const espera = Math.max(1500, 8000 - (Date.now() - cambiosUltima));
+        cambiosTimer = setTimeout(function () { cambiosTimer = null; cargarCambios(); }, espera);
+    }
+
+    function renderCambios() {
+        const lista = document.getElementById("cambiosLista");
+        if (!lista || !cambiosOk) return;
+        const cuenta = document.getElementById("cambiosCuenta");
+        // el cambio de puesto sale una vez (en su "añadido"), no también como sacado
+        if (cuenta) cuenta.textContent = String(cambios.filter(function (c) { return !(c.tipo === "sacado" && c.movido); }).length);
+        if (!cambios.length) {
+            lista.innerHTML = '<div class="cambios-vacio">Hoy nadie ha sacado ni añadido buses a mano.</div>';
+            return;
+        }
+        lista.innerHTML = cambios.map(function (c) {
+            const sacado = c.tipo === "sacado";
+            const que = sacado
+                ? (c.movido ? "Cambió de puesto al " : "Sacó al ")
+                : (c.movido ? "Puso en otro puesto al " : "Añadió al ");
+            const motivo = sacado ? textoMotivo(MOTIVOS_SACAR, c.motivo) : textoMotivo(MOTIVOS_ANADIR, c.motivo);
+            let estado = "", clase = "", deshacer = false;
+            if (sacado) {
+                if (c.estado === "deshecho") { estado = "deshecho"; clase = "gris"; }
+                else if (c.movido) { estado = "(se deshace desde el añadido)"; clase = "gris"; }
+                else { estado = "fuera de la lista"; clase = "rojo"; deshacer = true; }
+            } else if (c.estado === "pedido") { estado = "entrando…"; clase = "azul"; deshacer = true; }
+            else if (c.estado === "en_fila") { estado = "en la lista"; clase = "verde"; deshacer = true; }
+            else if (c.estado === "saliendo") { estado = "saliendo…"; clase = "gris"; }
+            else { estado = "salió" + (c.salida ? ": " + c.salida : ""); clase = "gris"; }
+            if (sacado && c.movido) return "";            // el cambio de puesto se ve en su "añadido"
+            return `
+                <div class="cambio ${sacado ? "es-sacado" : "es-anadido"}">
+                    <div class="cambio-hora">${escapeHtml(formatHora(c.hora))}</div>
+                    <div class="cambio-que">
+                        <strong>${escapeHtml(que)}${escapeHtml(c.interno || "")}</strong>
+                        ${!sacado && c.itinerario ? `<span class="cambio-grupo">${escapeHtml(nombreSubida(c.itinerario))}</span>` : ""}
+                        <div class="cambio-motivo">${escapeHtml(motivo)}${c.nota ? " — " + escapeHtml(c.nota) : ""}</div>
+                        <div class="cambio-meta">${c.por ? "por " + escapeHtml(c.por) + " · " : ""}<span class="cambio-estado ${clase}">${escapeHtml(estado)}</span></div>
+                    </div>
+                    ${deshacer ? `<button type="button" class="btn btn-ghost btn-small" data-deshacer="${sacado ? "sacado" : "anadido"}" data-id="${escapeHtml(String(c.id))}" data-interno="${escapeHtml(c.interno || "")}">Deshacer</button>` : ""}
+                </div>`;
+        }).join("");
+        lista.querySelectorAll("[data-deshacer]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+                deshacerCambio(btn.getAttribute("data-deshacer"), Number(btn.getAttribute("data-id")),
+                    btn.getAttribute("data-interno"), btn);
+            });
+        });
+    }
+
+    async function deshacerCambio(que, id, interno, btn) {
+        const ok = await mostrarConfirmacion({
+            titulo: "Deshacer",
+            mensaje: que === "sacado"
+                ? "El bus vuelve a la lista, a su mismo puesto, en menos de un minuto."
+                : "El bus sale del puesto que le dieron a mano. Si lo habían cambiado de puesto, vuelve al de antes.",
+            detalle: `<div><strong>Bus:</strong> ${escapeHtml(interno || "")}</div>`,
+            textoConfirmar: "Sí, deshacer",
+            textoCancelar: "Volver",
+            tipo: "warn",
+        });
+        if (!ok) return;
+        if (btn) btn.disabled = true;
+        try {
+            const { error } = await client.rpc("fila_deshacer", { p_que: que, p_id: id });
+            if (error) throw error;
+            showToast("ok", que === "sacado" ? "Listo: el " + interno + " vuelve a la lista" : "Listo: se deshizo el cambio del " + interno);
+            cargarInicial();
+            cargarCambios();
+        } catch (err) {
+            showToast("err", (err && err.message) || "No se pudo deshacer");
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    // ---- ventana: sacar ----
+    function abrirSacar(interno) {
+        const r = rowDelBus(interno);
+        if (!r) { showToast("err", "Ese bus ya no está en la lista"); return; }
+        const modal = document.getElementById("sacarModal");
+        document.getElementById("sacarBus").textContent = (r.interno || "") +
+            (r._posGrupo ? " · turno " + r._posGrupo + " de " + (r.itinerario || "Sin itinerario") : "");
+        document.getElementById("sacarMotivo").value = "";
+        document.getElementById("sacarNota").value = "";
+        document.getElementById("sacarError").hidden = true;
+        document.getElementById("sacarEnviar").disabled = false;
+        modal.dataset.interno = r.interno || "";
+        modal.hidden = false;
+        setTimeout(function () { document.getElementById("sacarMotivo").focus(); }, 50);
+    }
+
+    async function enviarSacar(ev) {
+        if (ev) ev.preventDefault();
+        const modal = document.getElementById("sacarModal");
+        const err = document.getElementById("sacarError");
+        const motivo = document.getElementById("sacarMotivo").value;
+        const nota = document.getElementById("sacarNota").value.trim();
+        err.hidden = true;
+        if (!motivo) { err.textContent = "Escoja el motivo."; err.hidden = false; return; }
+        if (nota.length < 3) { err.textContent = "Escriba por qué lo saca (el conductor lo va a ver)."; err.hidden = false; return; }
+        const boton = document.getElementById("sacarEnviar");
+        boton.disabled = true;
+        try {
+            const { error } = await client.rpc("fila_sacar", {
+                p_interno: modal.dataset.interno, p_punto: CAMBIOS_PUNTO, p_motivo: motivo, p_nota: nota,
+            });
+            if (error) throw error;
+            modal.hidden = true;
+            showToast("ok", "Listo: el " + modal.dataset.interno + " salió de la lista");
+            cargarInicial();
+            cargarCambios();
+        } catch (e) {
+            err.textContent = (e && e.message) || "No se pudo sacar";
+            err.hidden = false;
+            boton.disabled = false;
+        }
+    }
+
+    // ---- ventana: añadir ----
+    function grupoOrdenado(idIt, sinInterno) {
+        const nombre = nombreSubida(idIt).toLowerCase();
+        const k = internoLimpio(sinInterno);
+        return rows.filter(function (r) {
+            return String(r.itinerario || "").trim().toLowerCase() === nombre && internoLimpio(r.interno) !== k;
+        }).sort(ordenFila);
+    }
+
+    function refrescarAnadir() {
+        const bus = internoLimpio(document.getElementById("anadirBus").value);
+        const ya = bus ? rowDelBus(bus) : null;
+        const aviso = document.getElementById("anadirYa");
+        const sel = document.getElementById("anadirGrupo");
+        if (ya) {
+            aviso.innerHTML = "El <strong>" + escapeHtml(ya.interno) + "</strong> ya está en la lista (" +
+                escapeHtml(ya.itinerario || "Sin itinerario") + ", turno " + escapeHtml(String(ya._posGrupo || "?")) +
+                "): <strong>se cambia al puesto que escoja</strong>.";
+            aviso.hidden = false;
+            if (!sel.dataset.tocado) { const id = idSubida(ya); if (id) sel.value = id; }
+        } else {
+            aviso.hidden = true;
+        }
+        // "Después de…": los del grupo escogido, en su orden
+        const despues = document.getElementById("anadirDespuesDe");
+        const grupo = sel.value ? grupoOrdenado(sel.value, bus) : [];
+        const antes = despues.value;
+        despues.innerHTML = grupo.length
+            ? grupo.map(function (r, i) {
+                return `<option value="${escapeHtml(r.interno || "")}">${i + 1} · ${escapeHtml(r.interno || "")} (llegó ${escapeHtml(formatHora(r.llegada_aeropuerto))})</option>`;
+            }).join("")
+            : '<option value="">(el grupo está vacío)</option>';
+        if (antes && grupo.some(function (r) { return r.interno === antes; })) despues.value = antes;
+        const modo = (document.querySelector('input[name="anadirPuesto"]:checked') || {}).value || "primero";
+        despues.disabled = modo !== "despues" || !grupo.length;
+        document.getElementById("anadirHora").disabled = modo !== "hora";
+        const primero = document.getElementById("anadirPrimeroTxt");
+        primero.textContent = grupo.length
+            ? "(antes del " + grupo[0].interno + ", que es el primero ahora)"
+            : "(el grupo está vacío: queda de primero)";
+    }
+
+    function abrirAnadir(interno) {
+        const modal = document.getElementById("anadirModal");
+        document.getElementById("anadirBus").value = interno || "";
+        const sel = document.getElementById("anadirGrupo");
+        sel.value = "";
+        delete sel.dataset.tocado;
+        document.getElementById("anadirMotivo").value = "prelacion";
+        document.getElementById("anadirNota").value = "";
+        document.getElementById("anadirHora").value = "";
+        document.querySelector('input[name="anadirPuesto"][value="primero"]').checked = true;
+        document.getElementById("anadirError").hidden = true;
+        document.getElementById("anadirEnviar").disabled = false;
+        // los 51 buses de la flota para escoger
+        const dl = document.getElementById("anadirBuses");
+        const internos = Object.values(internosFlota || {}).map(internoLimpio).filter(Boolean);
+        dl.innerHTML = Array.from(new Set(internos)).sort(function (a, b) { return Number(a) - Number(b) || a.localeCompare(b); })
+            .map(function (i) { return `<option value="${escapeHtml(i)}">`; }).join("");
+        refrescarAnadir();
+        modal.hidden = false;
+        setTimeout(function () { document.getElementById("anadirBus").focus(); }, 50);
+    }
+
+    // La hora con que entra decide el puesto (el vigilante lo ordena por su hora de llegada).
+    function horaDelPuesto(bus, idIt) {
+        const modo = (document.querySelector('input[name="anadirPuesto"]:checked') || {}).value || "primero";
+        const grupo = grupoOrdenado(idIt, bus);
+        if (modo === "primero") {
+            if (!grupo.length) return { t: new Date(Date.now() - 60000), texto: "de primero" };
+            const t = Date.parse(grupo[0].llegada_aeropuerto) - 60000;
+            return { t: new Date(t), texto: "de primero, antes del " + grupo[0].interno };
+        }
+        if (modo === "despues") {
+            const x = grupo.find(function (r) { return r.interno === document.getElementById("anadirDespuesDe").value; });
+            if (!x) return { error: "Escoja después de cuál bus." };
+            return { t: new Date(Date.parse(x.llegada_aeropuerto) + 1000), texto: "después del " + x.interno };
+        }
+        const hhmm = document.getElementById("anadirHora").value;
+        const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || "");
+        if (!m) return { error: "Escriba la hora en que llegó." };
+        const d = new Date();
+        d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+        if (d.getTime() > Date.now() + 120000) d.setDate(d.getDate() - 1);   // 23:50 escrito a las 00:10: es de ayer
+        return { t: d, texto: "a la hora en que llegó (" + hhmm + ")" };
+    }
+
+    async function enviarAnadir(ev) {
+        if (ev) ev.preventDefault();
+        const err = document.getElementById("anadirError");
+        err.hidden = true;
+        const bus = internoLimpio(document.getElementById("anadirBus").value);
+        const idIt = document.getElementById("anadirGrupo").value;
+        const motivo = document.getElementById("anadirMotivo").value;
+        const nota = document.getElementById("anadirNota").value.trim();
+        const mal = function (t) { err.textContent = t; err.hidden = false; };
+        if (!bus) return mal("Escriba el número del bus.");
+        if (!idIt) return mal("Escoja el grupo (por qué itinerario subió).");
+        if (!motivo) return mal("Escoja el motivo.");
+        if (nota.length < 3) return mal("Escriba por qué lo añade (el conductor lo va a ver).");
+        const p = horaDelPuesto(bus, idIt);
+        if (p.error) return mal(p.error);
+        if (p.t.getTime() < Date.now() - 6 * 3600 * 1000 + 60000) {
+            return mal("Esa hora es de hace más de 6 horas. Escoja \"Después de…\" otro bus.");
+        }
+        const ya = rowDelBus(bus);
+        const boton = document.getElementById("anadirEnviar");
+        boton.disabled = true;
+        try {
+            const { data, error } = await client.rpc("fila_anadir", {
+                p_interno: bus, p_punto: CAMBIOS_PUNTO, p_itinerario_id: idIt, p_llego_en: p.t.toISOString(),
+                p_motivo: motivo, p_nota: nota,
+            });
+            if (error) throw error;
+            document.getElementById("anadirModal").hidden = true;
+            const movido = (data && data.movido) || !!ya;
+            showToast("ok", (movido ? "Listo: el " + bus + " cambia de puesto (" : "Listo: el " + bus + " entra a la lista (") +
+                p.texto + ") en menos de un minuto");
+            cargarInicial();
+            cargarCambios();
+        } catch (e) {
+            mal((e && e.message) || "No se pudo añadir");
+            boton.disabled = false;
+        }
+    }
+
+    function initCambiosLista() {
+        if (GESTOR || document.getElementById("cambiosBarra")) return;
+        const pane = document.getElementById("paneListas");
+        const chips = document.getElementById("chips");
+        if (!pane || !chips) return;
+        const barra = document.createElement("div");
+        barra.id = "cambiosBarra";
+        barra.className = "cambios-barra";
+        barra.hidden = true;
+        barra.innerHTML = `
+            <button type="button" class="btn btn-primary btn-small" id="cambiosAnadir">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M12 5v14m-7-7h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+                Añadir bus a la lista
+            </button>
+            <button type="button" class="btn btn-ghost btn-small" id="cambiosVer">
+                Cambios a mano de hoy <span id="cambiosCuenta" class="chip-count">0</span>
+            </button>
+            <span class="cambios-ayuda">Para sacar un bus: el botón <span class="cambios-icono">⊖</span> de su fila.</span>`;
+        pane.insertBefore(barra, chips);
+
+        const opciones = function (lista, vacia) {
+            return (vacia ? '<option value="">Escoja…</option>' : "") +
+                lista.map(function (m) { return `<option value="${m[0]}">${escapeHtml(m[1])}</option>`; }).join("");
+        };
+        const cerrar = '<button class="modal-close" type="button" aria-label="Cerrar" data-cerrar><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>';
+        const modales = document.createElement("div");
+        modales.innerHTML = `
+            <div id="cambiosModal" class="modal-backdrop" hidden>
+                <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cambiosTitulo">
+                    <div class="modal-head"><h2 id="cambiosTitulo">Cambios a mano de hoy</h2>${cerrar}</div>
+                    <div class="modal-body"><div id="cambiosLista" class="cambios-lista"></div></div>
+                    <div class="modal-foot"><button type="button" class="btn btn-ghost" data-cerrar>Cerrar</button></div>
+                </div>
+            </div>
+            <div id="sacarModal" class="modal-backdrop" hidden>
+                <div class="modal" role="dialog" aria-modal="true" aria-labelledby="sacarTitulo">
+                    <div class="modal-head"><h2 id="sacarTitulo">Sacar de la lista</h2>${cerrar}</div>
+                    <form id="sacarForm" class="modal-body">
+                        <div class="form-row"><label>Bus</label><div id="sacarBus" class="form-static">—</div></div>
+                        <div class="form-row"><label for="sacarMotivo">Motivo</label>
+                            <select id="sacarMotivo">${opciones(MOTIVOS_SACAR, true)}</select></div>
+                        <div class="form-row"><label for="sacarNota">Por qué (obligatorio)</label>
+                            <textarea id="sacarNota" rows="2" maxlength="300" placeholder="Ej.: se varó en la bahía, lo recoge la grúa"></textarea></div>
+                        <div class="cambios-nota">Sale de la lista para todos (esta app, Control y el portal del conductor). Si el bus se va y vuelve a llegar, entra solo, de último. Con "Deshacer" vuelve a su puesto. <strong>El conductor ve el motivo y lo que escriba.</strong></div>
+                        <div id="sacarError" class="form-error" hidden></div>
+                    </form>
+                    <div class="modal-foot">
+                        <button type="button" class="btn btn-ghost" data-cerrar>Cancelar</button>
+                        <button type="submit" form="sacarForm" id="sacarEnviar" class="btn btn-danger">Sacar de la lista</button>
+                    </div>
+                </div>
+            </div>
+            <div id="anadirModal" class="modal-backdrop" hidden>
+                <div class="modal" role="dialog" aria-modal="true" aria-labelledby="anadirTitulo">
+                    <div class="modal-head"><h2 id="anadirTitulo">Añadir bus a la lista</h2>${cerrar}</div>
+                    <form id="anadirForm" class="modal-body">
+                        <div class="form-row"><label for="anadirBus">Bus</label>
+                            <input id="anadirBus" list="anadirBuses" inputmode="numeric" autocomplete="off" placeholder="Ej.: 707">
+                            <datalist id="anadirBuses"></datalist>
+                            <div id="anadirYa" class="ya-en-lista deja" hidden></div></div>
+                        <div class="form-row"><label for="anadirGrupo">Grupo (subió por)</label>
+                            <select id="anadirGrupo"><option value="">Escoja…</option>${SUBIDAS_AEROPUERTO.map(function (s) {
+                                return `<option value="${s.id}">${escapeHtml(s.nombre)}</option>`; }).join("")}</select></div>
+                        <div class="form-row"><label>Puesto</label>
+                            <label class="cambios-radio"><input type="radio" name="anadirPuesto" value="primero" checked> De primero en su grupo <span id="anadirPrimeroTxt" class="cambios-sub"></span></label>
+                            <label class="cambios-radio"><input type="radio" name="anadirPuesto" value="despues"> Después de <select id="anadirDespuesDe"></select></label>
+                            <label class="cambios-radio"><input type="radio" name="anadirPuesto" value="hora"> A la hora en que llegó <input id="anadirHora" type="time"></label></div>
+                        <div class="form-row"><label for="anadirMotivo">Motivo</label>
+                            <select id="anadirMotivo">${opciones(MOTIVOS_ANADIR, false)}</select></div>
+                        <div class="form-row"><label for="anadirNota">Por qué (obligatorio)</label>
+                            <textarea id="anadirNota" rows="2" maxlength="300" placeholder="Ej.: prelación autorizada por el coordinador"></textarea></div>
+                        <div class="cambios-nota">Entra a la lista en menos de un minuto y se queda en ese puesto hasta que lo despachen. <strong>El conductor ve el motivo y lo que escriba.</strong></div>
+                        <div id="anadirError" class="form-error" hidden></div>
+                    </form>
+                    <div class="modal-foot">
+                        <button type="button" class="btn btn-ghost" data-cerrar>Cancelar</button>
+                        <button type="submit" form="anadirForm" id="anadirEnviar" class="btn btn-primary">Añadir a la lista</button>
+                    </div>
+                </div>
+            </div>`;
+        while (modales.firstElementChild) document.body.appendChild(modales.firstElementChild);
+
+        ["sacarModal", "anadirModal", "cambiosModal"].forEach(function (id) {
+            const m = document.getElementById(id);
+            m.querySelectorAll("[data-cerrar]").forEach(function (b) { b.addEventListener("click", function () { m.hidden = true; }); });
+            m.addEventListener("click", function (ev) { if (ev.target === m) m.hidden = true; });
+            document.addEventListener("keydown", function (ev) {
+                const conf = document.getElementById("confirmModal");
+                if (ev.key === "Escape" && !m.hidden && !(conf && !conf.hidden)) m.hidden = true;
+            });
+        });
+        document.getElementById("sacarForm").addEventListener("submit", enviarSacar);
+        document.getElementById("anadirForm").addEventListener("submit", enviarAnadir);
+        document.getElementById("cambiosAnadir").addEventListener("click", function () { abrirAnadir(""); });
+        document.getElementById("cambiosVer").addEventListener("click", function () {
+            renderCambios();
+            document.getElementById("cambiosModal").hidden = false;
+            cargarCambios();
+        });
+        document.getElementById("anadirBus").addEventListener("input", refrescarAnadir);
+        document.getElementById("anadirGrupo").addEventListener("change", function () {
+            document.getElementById("anadirGrupo").dataset.tocado = "1";
+            refrescarAnadir();
+        });
+        document.querySelectorAll('input[name="anadirPuesto"]').forEach(function (r) { r.addEventListener("change", refrescarAnadir); });
+        document.getElementById("anadirMotivo").addEventListener("change", function () {
+            // GPS dañado / no lo metió: lo normal es ponerlo a la hora en que llegó
+            const v = document.getElementById("anadirMotivo").value;
+            if (v === "gps_danado" || v === "no_lo_metio") {
+                document.querySelector('input[name="anadirPuesto"][value="hora"]').checked = true;
+                refrescarAnadir();
+            }
+        });
+        // Se vuelven a leer después de cada carga de la lista (en vivo y cada minuto): programarCargarCambios.
+        cargarCambios();
+    }
+
     // ============== Tabs ==============
     function initTabs() {
         document.querySelectorAll(".tab").forEach(function (btn) {
@@ -938,11 +1419,11 @@
                         <td class="pos">${r._posGrupo ?? "-"}</td>
                         <td class="hora">${escapeHtml(formatHora(r.llegada_aeropuerto))}</td>
                         <td class="hace">${escapeHtml(hace)}</td>
-                        <td class="interno">${escapeHtml(r.interno || "")}</td>
+                        <td class="interno">${escapeHtml(r.interno || "")}${etiquetaAMano(r)}</td>
                         <td>${escapeHtml(puesto || "—")}</td>
                         <td class="col-estado">
                             ${mov ? `<span class="estado-pill ${mov.cls}">${mov.txt}</span>` : '<span class="estado-vacio">—</span>'}
-                            <button type="button" class="btn-icon-hide" data-action="ocultar"
+                            ${cambiosOk ? botonSacar(r) : `<button type="button" class="btn-icon-hide" data-action="ocultar"
                                 data-vehicle-id="${escapeHtml(r.vehicle_id || "")}"
                                 data-interno="${escapeHtml(r.interno || "")}"
                                 data-llegada="${escapeHtml(r.llegada_aeropuerto || "")}"
@@ -951,7 +1432,7 @@
                                     <path d="M3 3l18 18M10.58 10.58a2 2 0 002.83 2.83M9.88 4.6A9.77 9.77 0 0112 4.5c5 0 9 4.5 9 7.5a10.6 10.6 0 01-2.16 3.19M6.1 6.1C3.87 7.66 2 9.86 2 12c0 3 4 7.5 9 7.5 1.09 0 2.13-.2 3.09-.56"
                                         stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                                 </svg>
-                            </button>
+                            </button>`}
                         </td>
                         <td>
                             <button type="button" class="btn-assign" data-action="assign" data-vehicle-id="${escapeHtml(r.vehicle_id || "")}">
@@ -1003,6 +1484,15 @@
                     ev.preventDefault();
                     abrirDesdeFila(tr);
                 }
+            });
+        });
+
+        // v1.36.0: Sacar de la lista (con motivo). No abre la ventana de asignar.
+        tablaBox.querySelectorAll('[data-action="sacar"]').forEach(function (btn) {
+            btn.addEventListener("click", function (ev) {
+                ev.stopPropagation();
+                if (GESTOR) return;
+                abrirSacar(btn.getAttribute("data-interno"));
             });
         });
 
@@ -2837,6 +3327,7 @@
             renderTurnoLine();
             renderMap();
             if (activeTab === "vuelos" && vuelos.length) renderVuelos();   // v1.29.0: el turno de cada bus en la fila
+            programarCargarCambios();   // v1.36.0: quién sacó o añadió buses a mano
             setLastUpdate();
             // v1.33.0: antes aquí la espera volvía a 2 s aunque la conexión en vivo siguiera caída, y la app se quedaba
             // bajando todo cada 2 s. Ahora solo vuelve a 2 s cuando la conexión en vivo está bien.
@@ -4744,6 +5235,7 @@
             initModal();
             initManualModal();
             initDespachosControles();
+            initCambiosLista();   // v1.36.0: sacar / añadir buses a la lista, con el motivo
         }
         initRealizadosControles();
         initVuelosControles();
