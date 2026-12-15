@@ -468,6 +468,7 @@
     }
 
     function refrescarAnadir() {
+        pintarBusesAnadir();
         const bus = internoLimpio(document.getElementById("anadirBus").value);
         const ya = bus ? rowDelBus(bus) : null;
         const aviso = document.getElementById("anadirYa");
@@ -512,14 +513,62 @@
         document.querySelector('input[name="anadirPuesto"][value="primero"]').checked = true;
         document.getElementById("anadirError").hidden = true;
         document.getElementById("anadirEnviar").disabled = false;
-        // los 51 buses de la flota para escoger
-        const dl = document.getElementById("anadirBuses");
-        const internos = Object.values(internosFlota || {}).map(internoLimpio).filter(Boolean);
-        dl.innerHTML = Array.from(new Set(internos)).sort(function (a, b) { return Number(a) - Number(b) || a.localeCompare(b); })
-            .map(function (i) { return `<option value="${escapeHtml(i)}">`; }).join("");
+        // v1.37.0: los 51 buses de la flota para tocar, cada uno con dónde está (igual que en el centro comercial)
+        busesAnadir = busesParaAnadir();
         refrescarAnadir();
         modal.hidden = false;
-        setTimeout(function () { document.getElementById("anadirBus").focus(); }, 50);
+        // en el celular no se abre el teclado solo: taparía la lista de buses
+        const tactil = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+        if (!tactil) setTimeout(function () { document.getElementById("anadirBus").focus(); }, 50);
+    }
+
+    let busesAnadir = [];
+
+    function metrosEntre(a, b) {
+        const r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLon = (b[1] - a[1]) * r;
+        const x = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return 2 * 6371000 * Math.asin(Math.sqrt(x));
+    }
+
+    function busesParaAnadir() {
+        const aero = (cfg.PUNTOS_ENTURNES || []).find(function (p) { return p.nombre === "Aeropuerto"; });
+        const porMid = {};
+        (posiciones || []).forEach(function (p) { if (p && p.mid) porMid[String(p.mid)] = p; });
+        const vistos = {}, out = [];
+        Object.keys(internosFlota || {}).forEach(function (mid) {
+            const interno = internoLimpio(internosFlota[mid]);
+            if (!interno || vistos[interno]) return;
+            vistos[interno] = true;
+            const r = rowDelBus(interno);
+            const p = porMid[mid];
+            const t = p ? Date.parse(p.gps_gmt || "") : NaN;
+            let txt = "sin GPS", cerca = false;
+            if (r) {
+                txt = "en la lista " + (r._posGrupo || "?") + ".º";
+            } else if (p && p.lat != null && p.lon != null && !isNaN(t) && Date.now() - t < 30 * 60000 && aero) {
+                const m = metrosEntre([Number(p.lat), Number(p.lon)], [aero.lat, aero.lon]);
+                cerca = m <= (aero.zona_m || 550);
+                txt = cerca ? "en el aeropuerto"
+                    : "a " + (m < 1000 ? Math.round(m / 10) * 10 + " m" : (m / 1000).toFixed(1).replace(".", ",") + " km");
+            }
+            out.push({ interno: interno, txt: txt, enLista: !!r, cerca: cerca });
+        });
+        return out.sort(function (a, b) { return (Number(a.interno) || 0) - (Number(b.interno) || 0) || a.interno.localeCompare(b.interno); });
+    }
+
+    function pintarBusesAnadir() {
+        const caja = document.getElementById("anadirBusesTodos");
+        if (!caja) return;
+        const q = internoLimpio(document.getElementById("anadirBus").value);
+        if (!busesAnadir.length) { caja.innerHTML = '<div class="anadir-buses-vacio">Cargando los buses…</div>'; return; }
+        const vis = busesAnadir.filter(function (x) { return !q || x.interno.indexOf(q) >= 0; });
+        caja.innerHTML = vis.length ? vis.map(function (x) {
+            const cls = "anadir-chip" + (x.interno === q ? " anadir-chip-elegido" : "") + (x.enLista ? " anadir-chip-en-lista" : "") +
+                (x.cerca ? " anadir-chip-cerca" : "");
+            return `<button type="button" class="${cls}" data-elegir="${escapeHtml(x.interno)}" title="${escapeHtml(x.interno + " · " + x.txt)}">` +
+                `<b>${escapeHtml(x.interno)}</b><small>${escapeHtml(x.txt)}</small></button>`;
+        }).join("") : '<div class="anadir-buses-vacio">Ningún bus con ese número.</div>';
     }
 
     // La hora con que entra decide el puesto (el vigilante lo ordena por su hora de llegada).
@@ -554,7 +603,10 @@
         const motivo = document.getElementById("anadirMotivo").value;
         const nota = document.getElementById("anadirNota").value.trim();
         const mal = function (t) { err.textContent = t; err.hidden = false; };
-        if (!bus) return mal("Escriba el número del bus.");
+        if (!bus) return mal("Toque el bus o escriba su número.");
+        if (busesAnadir.length && !busesAnadir.some(function (x) { return x.interno === bus; })) {
+            return mal("El " + bus + " no está entre los " + busesAnadir.length + " buses. Toque uno de la lista.");
+        }
         if (!idIt) return mal("Escoja el grupo (por qué itinerario subió).");
         if (!motivo) return mal("Escoja el motivo.");
         if (nota.length < 3) return mal("Escriba por qué lo añade (el conductor lo va a ver).");
@@ -641,8 +693,8 @@
                     <div class="modal-head"><h2 id="anadirTitulo">Añadir bus a la lista</h2>${cerrar}</div>
                     <form id="anadirForm" class="modal-body">
                         <div class="form-row"><label for="anadirBus">Bus</label>
-                            <input id="anadirBus" list="anadirBuses" inputmode="numeric" autocomplete="off" placeholder="Ej.: 707">
-                            <datalist id="anadirBuses"></datalist>
+                            <input id="anadirBus" inputmode="numeric" autocomplete="off" placeholder="Toque el bus o escriba para buscar">
+                            <div id="anadirBusesTodos" class="anadir-buses-todos" aria-label="Todos los buses"></div>
                             <div id="anadirYa" class="ya-en-lista deja" hidden></div></div>
                         <div class="form-row"><label for="anadirGrupo">Grupo (subió por)</label>
                             <select id="anadirGrupo"><option value="">Escoja…</option>${SUBIDAS_AEROPUERTO.map(function (s) {
@@ -684,6 +736,13 @@
             cargarCambios();
         });
         document.getElementById("anadirBus").addEventListener("input", refrescarAnadir);
+        document.getElementById("anadirBusesTodos").addEventListener("click", function (ev) {
+            const b = ev.target.closest && ev.target.closest("[data-elegir]");
+            if (!b) return;
+            document.getElementById("anadirBus").value = b.getAttribute("data-elegir");
+            document.getElementById("anadirError").hidden = true;
+            refrescarAnadir();
+        });
         document.getElementById("anadirGrupo").addEventListener("change", function () {
             document.getElementById("anadirGrupo").dataset.tocado = "1";
             refrescarAnadir();
