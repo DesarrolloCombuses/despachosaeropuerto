@@ -18,6 +18,8 @@
    v1.38.0 (15-dic-2026): arriba, al lado de "Sigue", el ÚLTIMO QUE SALIÓ; y "Lo que pasó" (salió, llegó, lo sacaron,
    lo añadieron), lo más nuevo primero. También cuenta como salida el bus que despachan con otro itinerario (p. ej. el
    4507) estando en la lista. El mismo bus dos veces en la lista (el 757 con su GPS viejo) cuenta una sola vez.
+   v1.38.1: el renglón de un GPS que no es de ninguno de los buses y no tiene posición tampoco cuenta (el 757 viejo
+   quedaba de 1.º cuando el bus de verdad ya había salido).
 
    No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
    pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
@@ -213,6 +215,11 @@
         // Si una de sus filas tiene GPS y la otra no, la que no tiene GPS no cuenta.
         const conGps = {};
         filas.forEach(function (r) { if (posicionDe(r.mid)) conGps[bus(r.interno)] = true; });
+        // v1.38.1: y si el GPS de la fila no es de ninguno de los buses (enturne_flota) y no tiene posición, es el equipo
+        // viejo de un bus que cambió de GPS: tampoco cuenta, aunque el bus no esté dos veces (el 757 real ya había salido).
+        const ap = app();
+        const flota = (ap && ap.flota && ap.flota()) || {};
+        const hayFlota = Object.keys(flota).length > 0;
         filas.slice().sort(function (a, b) {
             return (ms(a.llego_en) || 0) - (ms(b.llego_en) || 0) || (a.pos || 0) - (b.pos || 0);
         }).forEach(function (r) {
@@ -224,7 +231,9 @@
                         aMano: r.llegada_tipo === "a_mano", turnoPrograma: r.pos,
                         vehicleId: r.vehicle_id || r.mid, driver: r.driver_id || "" };
             b.despachado = yaDespachado(b);
-            if (conGps[b.interno] && !pos) repetidos.push(b);
+            b.doble = !!conGps[b.interno] && !pos;
+            b.gpsViejo = !pos && hayFlota && !!r.mid && !flota[r.mid];
+            if (b.doble || b.gpsViejo) repetidos.push(b);
             else if (DE_PASO[it]) dePaso.push(b);
             else if (llego && ahora - llego > FANTASMA_H * 3600000 && !gpsReciente) viejos.push(b);
             else lista.push(b);
@@ -682,10 +691,17 @@
                 r.viejos.map(function (b) { return "<b>" + esc(b.interno) + "</b> (en la lista desde las " + esc(hora(b.llego)) + ")"; }).join(", ") +
                 ": lleva más de " + FANTASMA_H + " horas en la lista sin GPS (fila vieja del programa).");
         }
-        if (r.repetidos.length) {
-            notas.push("Sale" + (r.repetidos.length > 1 ? "n" : "") + " dos veces en la lista del programa: " +
-                r.repetidos.map(function (b) { return "<b>" + esc(b.interno) + "</b> (la de las " + esc(hora(b.llego)) + ")"; }).join(", ") +
+        const dobles = r.repetidos.filter(function (b) { return b.doble; });
+        const solos = r.repetidos.filter(function (b) { return !b.doble; });
+        if (dobles.length) {
+            notas.push("Sale" + (dobles.length > 1 ? "n" : "") + " dos veces en la lista del programa: " +
+                dobles.map(function (b) { return "<b>" + esc(b.interno) + "</b> (la de las " + esc(hora(b.llego)) + ")"; }).join(", ") +
                 ". Esa es de un GPS que ya no está en Sonar: aquí cuenta una sola vez, con el GPS que sí funciona.");
+        }
+        if (solos.length) {
+            notas.push("No se muestra" + (solos.length > 1 ? "n " : " ") +
+                solos.map(function (b) { return "<b>" + esc(b.interno) + "</b> (en la lista desde las " + esc(hora(b.llego)) + ")"; }).join(", ") +
+                ": está sin GPS porque ese equipo ya no es de ninguno de los buses (el bus cambió de GPS en Sonar). Es un renglón viejo del programa.");
         }
         if (notas.length) h += '<div class="cc-notas">' + notas.map(function (n) { return "<p>" + n + "</p>"; }).join("") + "</div>";
         el.innerHTML = h;
