@@ -253,6 +253,9 @@
         posiciones: function () { return posiciones; },
         pestana: function () { return activeTab; },
         toast: function (kind, msg) { showToast(kind, msg); },
+        gestor: function () { return GESTOR; },
+        // v1.37.0: la pestaña Centro comercial despacha con la misma ventana de "Asignar" (4504 / 4505)
+        despachar: function (row, opciones) { openAssignModal(row, opciones); },
     };
 
     function textoMotivo(lista, codigo) {
@@ -1638,6 +1641,10 @@
     const CONDUCTOR_DEL_BUS_ESPERA_MS = 4000;
     let assignBioSeq = 0;
     let assignConfirmando = false;
+    let assignRowActual = null;        // v1.37.0: el bus de la ventana (puede no estar en la lista del aeropuerto)
+    let assignItinsActuales = null;    // v1.37.0: los itinerarios que mostró la ventana
+    let assignOpcionesActuales = null; // v1.37.0: lo que mandó la pestaña Centro comercial (pasa al despacho manual)
+    let manualItinsActuales = null;    // v1.37.0: los itinerarios del despacho manual (4504 / 4505 si viene del CC)
     let manualBioSeq = 0;
     let manualBioAuto = "";
     let manualBioInterno = "";
@@ -1840,9 +1847,11 @@
         }) || null;
     }
 
-    function openAssignModal(row) {
+    function openAssignModal(row, opciones) {
         if (GESTOR) return; // v1.30.0: los gestores no despachan
         const modal = document.getElementById("assignModal");
+        assignRowActual = row;
+        assignOpcionesActuales = opciones && Array.isArray(opciones.itins) ? opciones : null;
         document.getElementById("assignBus").textContent = row.interno || row.vehicle_id || "—";
 
         // --- Conductor -------------------------------------------------
@@ -1879,9 +1888,11 @@
 
         const select = document.getElementById("assignItin");
         const EXCLUIDOS = ["4413", "3385"]; // Aeropuerto-Exposiciones, Aeropuerto-San Diego-Tunel
-        const itins = (cfg.ITINERARIOS || []).filter(function (i) {
+        // v1.37.0: desde la pestaña Centro comercial llegan sus propios itinerarios (4504 / 4505)
+        const itins = assignOpcionesActuales ? assignOpcionesActuales.itins : (cfg.ITINERARIOS || []).filter(function (i) {
             return i.grupo === "AEROPUERTO" && !EXCLUIDOS.includes(i.id);
         });
+        assignItinsActuales = itins;
         select.innerHTML =
             '<option value="">— Seleccionar itinerario —</option>' +
             itins.map(function (i) {
@@ -1890,7 +1901,8 @@
         // Preseleccionar si el itinerario actual del bus coincide con alguno conocido
         const match = itins.find(function (i) { return i.nombre === row.itinerario; });
         if (match) select.value = match.id;
-        document.getElementById("assignObs").value = "";
+        if (assignOpcionesActuales && assignOpcionesActuales.elegido) select.value = assignOpcionesActuales.elegido;
+        document.getElementById("assignObs").value = (assignOpcionesActuales && assignOpcionesActuales.obs) || "";
         document.getElementById("assignError").hidden = true;
         document.getElementById("assignSubmit").dataset.vehicleId = row.vehicle_id || "";
         document.getElementById("assignSubmit").dataset.driverId = drvFila;
@@ -1928,8 +1940,10 @@
         }
 
         // Datos del bus seleccionado (para guardar en despachos_realizados)
-        const row = rows.find(function (r) { return r.vehicle_id === mId; });
-        const itinObj = (cfg.ITINERARIOS || []).find(function (i) { return i.id === itinerary; });
+        const row = rows.find(function (r) { return r.vehicle_id === mId; }) ||
+            (assignRowActual && assignRowActual.vehicle_id === mId ? assignRowActual : null);
+        const itinObj = (assignItinsActuales || []).find(function (i) { return i.id === itinerary; }) ||
+            (cfg.ITINERARIOS || []).find(function (i) { return i.id === itinerary; });
 
         // Confirmación previa al envío a Sonar
         const resuelto = conductorPorDrId(drvId);
@@ -1997,6 +2011,7 @@
 
             closeAssignModal();
             showToast("ok", `Despacho asignado${regId ? " · regId: " + regId : ""}`);
+            if (window.CentroComercial && window.CentroComercial.despachado) window.CentroComercial.despachado();
         } catch (err) {
             errorBox.textContent = "Error: " + (err.message || String(err));
             errorBox.hidden = false;
@@ -2026,12 +2041,13 @@
         if (irManual) {
             irManual.addEventListener("click", async function () {
                 const interno = irManual.dataset.interno || "";
+                const opcionesCc = assignOpcionesActuales;   // v1.37.0: si viene del centro comercial, 4504 / 4505
                 closeAssignModal();
                 const tareas = [];
                 if (!vehiculos.length) tareas.push(cargarVehiculos());
                 if (!conductores.length) tareas.push(cargarConductores());
                 if (tareas.length) await Promise.all(tareas);
-                abrirManualModal();
+                abrirManualModal(opcionesCc);
                 if (interno) {
                     document.getElementById("manualInterno").value = interno;
                     actualizarCamposVehiculo();
@@ -3869,14 +3885,16 @@
         inputBase.value = c ? extraerBase(c.email) : "";
     }
 
-    function abrirManualModal() {
+    function abrirManualModal(opciones) {
         if (GESTOR) return; // v1.30.0: los gestores no despachan
         const modal = document.getElementById("manualModal");
         const selItin = document.getElementById("manualItin");
+        const deCc = opciones && Array.isArray(opciones.itins) ? opciones : null;   // v1.37.0: viene del centro comercial
 
         // Itinerarios permitidos para despacho manual
         const PERMITIDOS = ["4501", "4503", "4507"];
-        const itins = (cfg.ITINERARIOS || []).filter(function (i) { return PERMITIDOS.includes(i.id); });
+        const itins = deCc ? deCc.itins : (cfg.ITINERARIOS || []).filter(function (i) { return PERMITIDOS.includes(i.id); });
+        manualItinsActuales = itins;
         selItin.innerHTML = '<option value="">Selecciona itinerario...</option>' +
             itins.map(function (i) {
                 return `<option value="${escapeHtml(i.id)}">${escapeHtml(i.nombre)} (${escapeHtml(i.grupo)})</option>`;
@@ -3891,7 +3909,8 @@
         manualBioAuto = "";
         manualBioInterno = "";
         pintarNotaBio(document.getElementById("manualBio"), null);
-        document.getElementById("manualObs").value = "";
+        document.getElementById("manualObs").value = (deCc && deCc.obs) || "";
+        if (deCc && deCc.elegido) selItin.value = deCc.elegido;
         document.getElementById("manualError").hidden = true;
         const cajaLista = document.getElementById("manualEnLista");
         if (cajaLista) { cajaLista.hidden = true; cajaLista.innerHTML = ""; }
@@ -3947,7 +3966,8 @@
         if (!drvId) { errorBox.textContent = "Selecciona un conductor válido de la lista (Driver ID requerido)."; errorBox.hidden = false; return; }
         if (!itinerary) { errorBox.textContent = "Selecciona un itinerario."; errorBox.hidden = false; return; }
 
-        const itinObj = (cfg.ITINERARIOS || []).find(function (i) { return i.id === itinerary; });
+        const itinObj = (manualItinsActuales || []).find(function (i) { return i.id === itinerary; }) ||
+            (cfg.ITINERARIOS || []).find(function (i) { return i.id === itinerary; });
 
         const detalleHtml = `
             <div><strong>Bus:</strong> ${escapeHtml(interno || mId)}${placa ? ` <span class="placa-tag">${escapeHtml(placa)}</span>` : ""}</div>
@@ -4009,6 +4029,7 @@
 
             cerrarManualModal();
             showToast("ok", `Despacho manual asignado${regId ? " · regId: " + regId : ""}`);
+            if (window.CentroComercial && window.CentroComercial.despachado) window.CentroComercial.despachado();
         } catch (err) {
             errorBox.textContent = "Error: " + (err.message || String(err));
             errorBox.hidden = false;

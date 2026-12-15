@@ -101,6 +101,7 @@
 .cc-sigue-info {
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
     gap: 4px;
 }
 
@@ -110,7 +111,6 @@
 }
 
 .cc-sigue-despues {
-    margin-left: auto;
     font-size: 13px;
     color: var(--text-secondary);
 }
@@ -216,8 +216,33 @@
     vertical-align: middle;
 }
 
-.cc-tabla tbody tr:first-child td {
+/* v1.37.0: el que sigue es el primero que está en una bahía (no siempre el 1.º de la lista) */
+.cc-tabla tbody tr.cc-fila-sigue td {
     background: var(--success-50);
+}
+
+/* fuera de las bahías: sigue en la lista, pero no cuenta para el orden mientras no llegue */
+.cc-tabla tbody tr.cc-fila-fuera td:not(.cc-acc) {
+    opacity: 0.62;
+}
+
+.cc-tabla tbody tr.cc-fila-salio td {
+    color: var(--text-muted);
+}
+
+.cc-sale-con {
+    display: block;
+    margin-top: 3px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.cc-ya-salio {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--success-700);
+    white-space: nowrap;
 }
 
 .cc-turno {
@@ -250,6 +275,71 @@
 .cc-acc {
     text-align: right;
     width: 1%;
+    white-space: nowrap;
+}
+
+.cc-acc button + button {
+    margin-left: 6px;
+}
+
+/* v1.37.0: despachar hacia el aeropuerto desde la lista */
+.cc-btn-despachar {
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    color: #fff;
+    background: var(--primary-600);
+    border: 1px solid var(--primary-600);
+    border-radius: var(--radius-sm);
+    padding: 3px 10px;
+    cursor: pointer;
+}
+
+.cc-btn-despachar:hover {
+    background: var(--primary-700);
+    border-color: var(--primary-700);
+}
+
+/* el que no está en una bahía: se puede, pero no es el que toca */
+.cc-btn-despachar.cc-btn-despachar-2 {
+    color: var(--primary-700);
+    background: transparent;
+    border-color: var(--primary-200);
+}
+
+.cc-btn-despachar.cc-btn-despachar-2:hover {
+    background: var(--primary-50);
+}
+
+.cc-btn-despachar-grande {
+    margin-left: auto;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    padding: 10px 18px;
+    font-size: 16px;
+    font-weight: 800;
+    line-height: 1.15;
+}
+
+.cc-btn-despachar-grande small {
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0.9;
+}
+
+.cc-sigue-nadie {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--warning-700);
+}
+
+.cc-saltados {
+    margin: 0 0 4px;
+    padding-left: 18px;
+    line-height: 1.5;
+    color: var(--text);
 }
 
 .cc-btn-sacar {
@@ -514,7 +604,39 @@
         white-space: normal;
     }
 
-    .cc-btn-sacar {
+    .cc-btn-sacar,
+    .cc-btn-despachar {
         padding: 3px 6px;
+    }
+
+    /* en el celular los dos botones van uno encima del otro para no ensanchar la tabla */
+    .cc-acc {
+        white-space: normal;
+    }
+
+    .cc-acc button {
+        display: block;
+        width: 100%;
+        font-size: 11.5px;
+    }
+
+    .cc-ya-salio {
+        display: block;
+        white-space: normal;
+        font-size: 11.5px;
+        line-height: 1.3;
+    }
+
+    .cc-tabla td.cc-acc {
+        padding-right: 0;
+    }
+
+    .cc-acc button + button {
+        margin: 4px 0 0;
+    }
+
+    .cc-btn-despachar-grande {
+        margin-left: 0;
+        width: 100%;
     }
 }

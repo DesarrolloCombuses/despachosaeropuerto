@@ -47,6 +47,20 @@
     const BAJAN = { "4507": true, "3385": true };
     const SALE_POR = { "4504": "la bahía del CC", "4505": "la bahía de Almacentro" };
     const DE_PASO = { "4503": true, "4413": true };
+    // v1.37.0: desde esta pestaña se despacha hacia el aeropuerto (misma ventana de "Asignar", solo estos dos)
+    const SUBIDAS_CC = [
+        { id: "4504", grupo: "SANDIEGO", nombre: "ccsandiego-tunel-aeropuerto" },
+        { id: "4505", grupo: "SANDIEGO", nombre: "Almacentro-Tunel-Aeropuerto" },
+    ];
+    const SALE_CON = { cc: "4504", alm: "4505" };       // la bahía donde está dice con qué sale
+    const MOTIVOS_SALTO = [
+        ["sin_conductor", "El de adelante no tiene conductor"],
+        ["no_sale", "El de adelante no va a salir (fin de turno, descanso)"],
+        ["danado", "El de adelante está varado o dañado"],
+        ["prelacion", "Este bus tiene prelación"],
+        ["otro", "Otro motivo"],
+    ];
+    const DESPACHADO_MIN = 10;         // un despacho 4504/4505 de hace menos de esto: el bus ya va saliendo
     const SITIO = {
         cc: { txt: "En la bahía del CC", cls: "cc" },
         alm: { txt: "En la bahía de Almacentro", cls: "alm" },
@@ -190,7 +204,9 @@
             const pos = posicionDe(r.mid);
             const gpsReciente = pos && pos.t && ahora - pos.t < 30 * 60000;
             const b = { interno: bus(r.interno), mid: r.mid, llego: llego, it: it, pos: pos, sitio: sitioDe(pos),
-                        aMano: r.llegada_tipo === "a_mano", turnoPrograma: r.pos };
+                        aMano: r.llegada_tipo === "a_mano", turnoPrograma: r.pos,
+                        vehicleId: r.vehicle_id || r.mid, driver: r.driver_id || "" };
+            b.despachado = yaDespachado(b);
             if (DE_PASO[it]) dePaso.push(b);
             else if (llego && ahora - llego > FANTASMA_H * 3600000 && !gpsReciente) viejos.push(b);
             else lista.push(b);
@@ -267,6 +283,11 @@
         if (!activo || !filasOk || !a || a.pestana() !== "cc" || document.visibilityState !== "visible") return;
         const v = document.getElementById("ccVentana");
         if (v && !v.hidden) return;                     // ya hay una ventana abierta: no se le pone otra encima
+        const abiertas = ["assignModal", "manualModal"].some(function (id) {
+            const m = document.getElementById(id);
+            return m && !m.hidden;                      // está despachando: no se le interrumpe
+        });
+        if (abiertas) return;
         const ahora = Date.now();
         const b = lista.find(function (x) {
             return x.fueraMin != null && x.fueraMin >= PREGUNTAR_MIN && !(posponer[claveBus(x)] > ahora);
@@ -319,6 +340,97 @@
         return r;
     }
 
+    // ---------------------------------------------------------------- despachar hacia el aeropuerto (4504 / 4505)
+    function enBahia(b) { return b.sitio.k === "cc" || b.sitio.k === "alm"; }
+
+    // el despacho 4504/4505 que ya le hicieron después de llegar (el programa lo saca de la lista en la vuelta siguiente)
+    function yaDespachado(b) {
+        if (!despachosOk) return null;
+        const ahora = Date.now();
+        let hay = null;
+        despachos.forEach(function (d) {
+            const it = itId(d.itinerario_id, d.itinerario), t = ms(d.created_at);
+            if (SALE_POR[it] && bus(d.interno) === b.interno && t && (!b.llego || t > b.llego) &&
+                ahora - t < DESPACHADO_MIN * 60000 && (!hay || t > hay.t)) hay = { t: t, it: it };
+        });
+        return hay;
+    }
+
+    function subidasCc() {
+        const a = app();
+        const deConfig = (a && a.cfg && a.cfg.ITINERARIOS) || [];
+        return SUBIDAS_CC.map(function (s) {
+            const c = deConfig.find(function (i) { return i.id === s.id; });
+            return { id: s.id, grupo: s.grupo, nombre: (c && c.nombre) || s.nombre };
+        });
+    }
+
+    // los que esperan EN las bahías, adelante en la lista y llegaron 3 min antes o más: si sale este, a ellos se los salta
+    function seSaltaA(b, lista) {
+        return lista.filter(function (x) {
+            return x.turno < b.turno && enBahia(x) && !x.despachado && x.llego && b.llego && b.llego - x.llego >= ANTES_MIN * 60000;
+        });
+    }
+
+    function textoBahia(k) { return k === "cc" ? "bahía del CC" : k === "alm" ? "bahía de Almacentro" : "fuera de las bahías"; }
+
+    function puedeDespachar() {
+        const a = app();
+        return !!(a && a.despachar && !(a.gestor && a.gestor()));
+    }
+
+    function despachar(interno) {
+        if (!puedeDespachar()) return;
+        const lista = armarLista().lista;
+        const b = lista.find(function (x) { return x.interno === interno; });
+        if (!b) { app().toast("error", "El " + interno + " ya no está en la lista del centro comercial."); return; }
+        if (b.despachado) {
+            app().toast("error", "El " + interno + " ya salió con " + b.despachado.it + " a las " + hora(b.despachado.t) + ".");
+            return;
+        }
+        const saltados = seSaltaA(b, lista);
+        if (!saltados.length) { abrirDespacho(b, ""); return; }
+        const primero = saltados[0];
+        const v = ventana(
+            '<h3 class="cc-pregunta-tit">Antes del ' + esc(b.interno) + " están esperando en las bahías</h3>" +
+            '<ul class="cc-saltados">' + saltados.map(function (x) {
+                return "<li><b>" + esc(x.interno) + "</b> · " + esc(x.turno) + ".º · " + esc(textoBahia(x.sitio.k)) +
+                    " · llegó " + esc(hora(x.llego)) + " (lleva " + esc(textoMin(minutos(x.llego))) + ")</li>";
+            }).join("") + "</ul>" +
+            '<p class="cc-ventana-ayuda">Si despacha el ' + esc(b.interno) + " primero, queda como salto de turno. " +
+            "Escoja por qué: va en la observación del despacho.</p>" +
+            '<label>Motivo<select id="ccMotivo">' + opciones(MOTIVOS_SALTO) + "</select></label>" +
+            '<label>Nota (obligatoria si escoge "Otro motivo")<textarea id="ccNota" maxlength="150" rows="2"></textarea></label>' +
+            '<div id="ccVentanaError" class="cc-ventana-error" hidden></div>' +
+            '<div class="cc-ventana-botones"><button type="button" class="btn" data-cerrar>Cancelar</button>' +
+            '<button type="button" class="btn" data-mejor>Despachar el ' + esc(primero.interno) + "</button>" +
+            '<button type="button" class="btn btn-primary" id="ccConfirmar">Sí, despachar el ' + esc(b.interno) + "</button></div>");
+        v.querySelector("[data-cerrar]").onclick = cerrarVentana;
+        v.querySelector("[data-mejor]").onclick = function () { despachar(primero.interno); };
+        v.querySelector("#ccConfirmar").onclick = function () {
+            const motivo = v.querySelector("#ccMotivo").value, nota = v.querySelector("#ccNota").value.trim();
+            if (!motivo) return errorVentana("Escoja el motivo.");
+            if (motivo === "otro" && nota.length < 3) return errorVentana("Escriba el motivo en la nota.");
+            const txt = (MOTIVOS_SALTO.find(function (m) { return m[0] === motivo; }) || ["", ""])[1];
+            const obs = "Pasó adelante del " + saltados.map(function (x) { return x.interno; }).join(", ") + " (" +
+                textoBahia(primero.sitio.k) + "). Motivo: " + (motivo === "otro" ? nota : txt + (nota ? ". " + nota : "")) + ".";
+            abrirDespacho(b, obs.slice(0, 240));
+        };
+    }
+
+    function abrirDespacho(b, obs) {
+        cerrarVentana();
+        app().despachar(
+            { interno: b.interno, vehicle_id: String(b.vehicleId || ""), driver_id: String(b.driver || ""), itinerario: "" },
+            { itins: subidasCc(), elegido: SALE_CON[b.sitio.k] || "", obs: obs });
+    }
+
+    // main.js avisa cuando el despacho salió bien (de "Asignar" o del despacho manual)
+    function despachado() {
+        if (!activo) return;
+        setTimeout(function () { cargarDespachos(); cargarLista(); }, 1200);
+    }
+
     // ---------------------------------------------------------------- pedir datos
     async function cargarLista() {
         const a = app();
@@ -327,7 +439,7 @@
         pidiendoLista = true;
         try {
             const { data, error } = await a.client.from(a.cfg.TABLA)
-                .select("mid,interno,punto,pos,llego_en,itinerario_id,itinerario,llegada_tipo,lat,lon")
+                .select("mid,vehicle_id,driver_id,interno,punto,pos,llego_en,itinerario_id,itinerario,llegada_tipo,lat,lon")
                 .eq("punto", PUNTO);
             if (error) throw error;
             filas = data || [];
@@ -348,7 +460,7 @@
         try {
             const desde = new Date(Date.now() - Math.max(SALIERON_H * 60, VIENEN_MAX_MIN) * 60000).toISOString();
             const { data, error } = await a.client.from(a.cfg.TABLA_REALIZADOS || "despachos_realizados")
-                .select("vehicle_id,interno,itinerario_id,itinerario,estado,cancelled_at,created_at")
+                .select("vehicle_id,interno,itinerario_id,itinerario,estado,cancelled_at,created_at,observaciones")
                 .gte("created_at", desde)
                 .order("created_at", { ascending: false })
                 .limit(400);
@@ -391,7 +503,8 @@
             const t = ms(d.created_at);
             return SALE_POR[it] && t && ahora - t < SALIERON_H * 3600000;
         }).map(function (d) {
-            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), t: ms(d.created_at), ev: evaluar(d) };
+            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), t: ms(d.created_at), ev: evaluar(d),
+                     obs: /^Pasó adelante/.test(String(d.observaciones || "")) ? String(d.observaciones) : "" };
         });
     }
 
@@ -407,44 +520,54 @@
         r.lista.concat(r.dePaso, r.viejos).forEach(function (b) { enLista[b.interno] = true; });
         const vienen = despachosOk ? vienenBajando(enLista) : [];
         const sal = despachosOk ? salieron() : [];
-        pintarSigue(r.lista);
-        pintarLista(r);
+        const sigue = r.lista.find(function (b) { return enBahia(b) && !b.despachado; }) || null;
+        pintarSigue(r.lista, sigue);
+        pintarLista(r, sigue);
         pintarVienen(vienen);
         pintarSalieron(sal);
         pintarCuentas(r.lista.length, vienen.length, sal);
-        pintarMapa(r.lista, vienen);
+        pintarMapa(r.lista, vienen, sigue);
         const act = document.getElementById("ccActualizado");
         if (act) act.textContent = "Actualizado " + hora(Date.now());
         preguntarSiToca(r.lista);
     }
 
-    function pintarSigue(lista) {
+    function pintarSigue(lista, p) {
         const el = document.getElementById("ccSigue");
         if (!el) return;
         if (!filasOk) { el.innerHTML = '<div class="cc-sigue-vacio">Cargando la lista…</div>'; return; }
         if (!lista.length) { el.innerHTML = '<div class="cc-sigue-vacio">No hay buses en la lista del centro comercial.</div>'; return; }
-        const p = lista[0];
-        const enPunto = p.sitio.k === "cc" || p.sitio.k === "alm";
-        let extra = "";
-        if (!enPunto) {
-            const sig = lista.find(function (b) { return b.sitio.k === "cc" || b.sitio.k === "alm"; });
-            if (sig) extra = '<div class="cc-sigue-ojo">El primero no está en una bahía. El primero que sí está: <b>' +
-                esc(sig.interno) + "</b> (" + esc(sig.turno) + ".º, " + esc(SITIO[sig.sitio.k].txt.toLowerCase()) + ").</div>";
+        // los que van antes en la lista pero no están en una bahía (no cuentan para el orden mientras no estén)
+        const antes = lista.filter(function (b) { return (!p || b.turno < p.turno) && !enBahia(b) && !b.despachado; });
+        const ojo = antes.length ? '<div class="cc-sigue-ojo">Antes en la lista, pero fuera de las bahías: ' + antes.map(function (b) {
+            return "<b>" + esc(b.interno) + "</b> (" + esc(b.turno) + ".º, " + esc(textoDonde(b)) +
+                (b.fueraMin != null && b.fueraMin >= 1 ? ", lleva " + esc(textoMin(b.fueraMin)) + " fuera" : "") + ")";
+        }).join(" · ") + ". Si llega a una bahía, sale primero.</div>" : "";
+        if (!p) {
+            el.innerHTML = '<div class="cc-sigue cc-sigue-aviso"><span class="cc-sigue-lbl">Sigue</span>' +
+                '<span class="cc-sigue-nadie">Nadie está en las bahías ahora.</span></div>' + ojo;
+            return;
         }
-        const despues = lista.slice(1, 4).map(function (b) { return "<b>" + esc(b.interno) + "</b>"; }).join(" · ");
+        const despues = lista.filter(function (b) { return b.turno > p.turno && !b.despachado; }).slice(0, 3)
+            .map(function (b) { return "<b>" + esc(b.interno) + "</b>"; }).join(" · ");
+        const sale = SALE_CON[p.sitio.k];
+        const boton = puedeDespachar()
+            ? '<button type="button" class="btn btn-primary cc-btn-despachar-grande" data-despachar="' + esc(p.interno) + '">' +
+              "Despachar el " + esc(p.interno) + '<small>sale con ' + esc(sale) + " al aeropuerto</small></button>"
+            : "";
         el.innerHTML =
-            '<div class="cc-sigue ' + (enPunto ? "" : "cc-sigue-aviso") + '">' +
+            '<div class="cc-sigue">' +
             '<span class="cc-sigue-lbl">Sigue</span>' +
             '<span class="cc-sigue-bus">' + esc(p.interno) + "</span>" +
             '<span class="cc-sigue-info">' + chipSitio(p.sitio, p.pos) +
-            '<span class="cc-sigue-espera">llegó ' + esc(hora(p.llego)) + " · lleva " + esc(textoMin(minutos(p.llego))) + "</span>" +
-            (p.fueraMin >= PREGUNTAR_MIN ? '<span class="cc-fuera-min">' + esc(textoMin(p.fueraMin)) + " fuera de las bahías</span>" : "") +
-            "</span>" +
+            '<span class="cc-sigue-espera">' + esc(p.turno) + ".º en la lista · llegó " + esc(hora(p.llego)) +
+            " · lleva " + esc(textoMin(minutos(p.llego))) + "</span>" +
             (despues ? '<span class="cc-sigue-despues">Después: ' + despues + "</span>" : "") +
-            "</div>" + extra;
+            "</span>" + boton +
+            "</div>" + ojo;
     }
 
-    function pintarLista(r) {
+    function pintarLista(r, sigue) {
         const el = document.getElementById("ccLista");
         if (!el) return;
         if (!filasOk) { el.innerHTML = '<div class="loading">Cargando…</div>'; return; }
@@ -452,18 +575,31 @@
         if (!r.lista.length) {
             h += '<div class="cc-vacio">Nadie esperando.</div>';
         } else {
+            const puede = puedeDespachar();
             h += '<table class="cc-tabla"><thead><tr><th>Turno</th><th>Bus</th><th>Llegó</th><th>Espera</th><th>Dónde está</th><th></th></tr></thead><tbody>';
             r.lista.forEach(function (b) {
-                h += '<tr data-bus="' + esc(b.interno) + '">' +
+                const clase = b.despachado ? "cc-fila-salio" : (enBahia(b) ? "" : "cc-fila-fuera") + (b === sigue ? " cc-fila-sigue" : "");
+                let acc = "";
+                if (b.despachado) {
+                    acc = '<span class="cc-ya-salio">Despachado ' + esc(hora(b.despachado.t)) + " con " + esc(b.despachado.it) + "</span>";
+                } else {
+                    if (puede) {
+                        acc += '<button type="button" class="' + (enBahia(b) ? "cc-btn-despachar" : "cc-btn-despachar cc-btn-despachar-2") +
+                            '" data-despachar="' + esc(b.interno) + '" title="Despachar hacia el aeropuerto">Despachar</button>';
+                    }
+                    acc += '<button type="button" class="cc-btn-sacar" data-sacar="' + esc(b.interno) +
+                        '" title="Sacar de la lista">Sacar</button>';
+                }
+                h += '<tr data-bus="' + esc(b.interno) + '"' + (clase.trim() ? ' class="' + clase.trim() + '"' : "") + ">" +
                     '<td class="cc-turno">' + esc(b.turno) + "</td>" +
                     '<td class="cc-bus">' + esc(b.interno) + (b.aMano ? ' <span class="cc-amano">a mano</span>' : "") + "</td>" +
                     "<td>" + esc(hora(b.llego)) + "</td>" +
                     '<td class="cc-espera">' + esc(textoMin(minutos(b.llego))) + "</td>" +
                     "<td>" + chipSitio(b.sitio, b.pos) +
+                    (SALE_CON[b.sitio.k] && !b.despachado ? '<span class="cc-sale-con">sale con ' + esc(SALE_CON[b.sitio.k]) + "</span>" : "") +
                     (b.fueraMin >= PREGUNTAR_MIN ? '<span class="cc-fuera-min">' + esc(textoMin(b.fueraMin)) + " fuera de las bahías</span>" : "") +
                     "</td>" +
-                    '<td class="cc-acc"><button type="button" class="cc-btn-sacar" data-sacar="' + esc(b.interno) +
-                    '" title="Sacar de la lista">Sacar</button></td></tr>';
+                    '<td class="cc-acc">' + acc + "</td></tr>";
             });
             h += "</tbody></table>";
         }
@@ -512,7 +648,8 @@
                 }
             }
             return '<li><span class="cc-item-bus">' + esc(x.interno) + '</span><span class="cc-item-txt">' + esc(hora(x.t)) +
-                " · salió con " + esc(x.it) + " por " + esc(SALE_POR[x.it]) + "</span>" + ev + "</li>";
+                " · salió con " + esc(x.it) + " por " + esc(SALE_POR[x.it]) + "</span>" + ev +
+                (x.obs ? '<span class="cc-item-extra">' + esc(x.obs) + "</span>" : "") + "</li>";
         }).join("") + "</ul>";
     }
 
@@ -545,12 +682,12 @@
         capaBuses = L.layerGroup().addTo(mapa);
     }
 
-    function pintarMapa(lista, vienen) {
+    function pintarMapa(lista, vienen, sigue) {
         if (!mapa || !capaBuses) return;
         capaBuses.clearLayers();
         lista.forEach(function (b) {
             if (!b.pos) return;
-            const primero = b.turno === 1;
+            const primero = b === sigue;
             L.circleMarker([b.pos.lat, b.pos.lon], {
                 radius: primero ? 9 : 7, color: "#fff", weight: 2, fillOpacity: 1,
                 fillColor: primero ? "#059669" : "#4f46e5",
@@ -690,11 +827,14 @@
     document.addEventListener("click", function (ev) {
         const s = ev.target.closest && ev.target.closest("[data-sacar]");
         if (s) { abrirSacar(s.getAttribute("data-sacar")); return; }
+        const d = ev.target.closest && ev.target.closest("[data-despachar]");
+        if (d) { despachar(d.getAttribute("data-despachar")); return; }
         if (ev.target.closest && ev.target.closest("#ccAnadir")) abrirAnadir();
     });
     document.addEventListener("keydown", function (ev) {
         if (ev.key === "Escape") cerrarVentana();
     });
 
-    window.CentroComercial = { mostrar: mostrar, filasCambiaron: filasCambiaron, posicionesCambiaron: posicionesCambiaron };
+    window.CentroComercial = { mostrar: mostrar, filasCambiaron: filasCambiaron, posicionesCambiaron: posicionesCambiaron,
+                               despachado: despachado };
 })();
