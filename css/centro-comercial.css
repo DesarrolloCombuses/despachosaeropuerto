@@ -152,6 +152,200 @@
     font-weight: 700;
 }
 
+/* ---- v1.38.0: arriba, quién sigue y el último que salió ---- */
+.cc-ahora {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+}
+
+.cc-ahora > div {
+    min-width: 0;
+}
+
+.cc-ultimo {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--primary-600);
+    border-radius: var(--radius-lg);
+    padding: 12px 16px;
+}
+
+.cc-ultimo.cc-ultimo-vacio {
+    font-size: 13px;
+    color: var(--text-muted);
+    border-left-color: var(--border-strong);
+}
+
+.cc-ultimo-lbl {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--primary-700);
+}
+
+.cc-ultimo-fila {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.cc-ultimo-bus {
+    font-size: 34px;
+    font-weight: 900;
+    line-height: 1;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.cc-ultimo-info {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    min-width: 0;
+}
+
+.cc-ultimo-que {
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.cc-ultimo-que b {
+    color: var(--text);
+}
+
+.cc-ultimo-antes {
+    font-size: 12.5px;
+    color: var(--text-muted);
+}
+
+.cc-ultimo-antes b {
+    color: var(--text);
+}
+
+/* ¿salió en orden? */
+.cc-res {
+    display: inline-block;
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.4;
+    border-radius: var(--radius-sm);
+    padding: 2px 8px;
+}
+
+.cc-res-ok { background: var(--success-50); color: var(--success-700); }
+.cc-res-mal { background: var(--error-50); color: var(--error-600); }
+.cc-res-med { background: var(--warning-50); color: var(--warning-700); }
+.cc-res-nd { background: var(--gray-100); color: var(--gray-600); font-weight: 600; }
+
+/* ---- v1.38.0: lo que pasó ---- */
+.cc-card-cabeza {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 10px;
+}
+
+.cc-paso-mas {
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--primary-700);
+    background: transparent;
+    border: 0;
+    padding: 2px 4px;
+    cursor: pointer;
+}
+
+.cc-paso-mas:hover {
+    text-decoration: underline;
+}
+
+.cc-paso-box {
+    max-height: 300px;
+    overflow-y: auto;
+}
+
+.cc-paso {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.cc-paso-fila {
+    display: grid;
+    grid-template-columns: 3.3em 5.8em 3ch minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 10px;
+    row-gap: 4px;
+    padding: 7px 2px;
+    border-bottom: 1px solid var(--gray-100);
+    font-size: 13px;
+}
+
+.cc-paso-fila:last-child {
+    border-bottom: 0;
+}
+
+.cc-paso-hora {
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.cc-paso-etq {
+    justify-self: start;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    border-radius: var(--radius-full);
+    padding: 2px 8px;
+    white-space: nowrap;
+}
+
+.cc-paso-sale .cc-paso-etq { background: var(--primary-100); color: var(--primary-700); }
+.cc-paso-llega .cc-paso-etq { background: #d1fae5; color: #065f46; }
+.cc-paso-saca .cc-paso-etq { background: #fee2e2; color: #991b1b; }
+.cc-paso-anade .cc-paso-etq,
+.cc-paso-mueve .cc-paso-etq { background: #fef3c7; color: #92400e; }
+
+.cc-paso-bus {
+    font-size: 15px;
+    font-weight: 800;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.cc-paso-txt {
+    min-width: 0;
+    color: var(--text-secondary);
+}
+
+.cc-paso-txt b {
+    color: var(--text);
+}
+
+.cc-paso-res {
+    grid-column: 3 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    min-width: 0;
+}
+
+.cc-paso-nota {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
 /* ---- tarjetas ---- */
 .cc-grid {
     display: grid;
@@ -710,5 +904,27 @@
     .cc-btn-despachar-grande {
         margin-left: 0;
         width: 100%;
+    }
+}
+
+/* v1.38.0: en pantalla angosta, el último que salió va debajo de "Sigue" y cada renglón de "Lo que pasó" en dos líneas */
+@media (max-width: 860px) {
+    .cc-ahora {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 560px) {
+    .cc-paso-fila {
+        grid-template-columns: 3.3em auto minmax(0, 1fr);
+    }
+
+    .cc-paso-txt,
+    .cc-paso-res {
+        grid-column: 1 / -1;
+    }
+
+    .cc-ultimo-bus {
+        font-size: 28px;
     }
 }

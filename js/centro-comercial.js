@@ -15,6 +15,10 @@
      - un mapa con cada bus en su punto exacto del GPS;
      - sacar o añadir un bus con el motivo (SQL v23: fila_sacar / fila_anadir con el punto Almacentro).
 
+   v1.38.0 (15-dic-2026): arriba, al lado de "Sigue", el ÚLTIMO QUE SALIÓ; y "Lo que pasó" (salió, llegó, lo sacaron,
+   lo añadieron), lo más nuevo primero. También cuenta como salida el bus que despachan con otro itinerario (p. ej. el
+   4507) estando en la lista. El mismo bus dos veces en la lista (el 757 con su GPS viejo) cuenta una sola vez.
+
    No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
    pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
    ========================================================================== */
@@ -34,6 +38,9 @@
     const ANTES_MIN = 3;               // el de adelante tiene que haber llegado al menos 3 min antes para contar
     const VIENEN_MAX_MIN = 150;        // un despacho de bajada de hace más de esto ya no "viene"
     const SALIERON_H = 3;
+    const PASO_MIN = 60;               // v1.38.0: "Lo que pasó" muestra la última hora (o las 3 horas con el botón)
+    const CAMBIOS_CADA_MS = 60000;     // v1.38.0: sacados / añadidos (fila_cambios), como mucho una vez por minuto
+    const ANTES_DESP_MS = 2 * 60000;   // v1.38.0: salió con otro itinerario: esta pantalla lo vio en la lista hasta 2 min antes
     const ACTIVO_CADA_MS = 20000;      // con la pestaña abierta: despachos cada 20 s (la lista llega en vivo)
     // 14-dic: el turno NO se pierde solo. Si un bus de la lista lleva este tiempo fuera de las dos bahías,
     // la pantalla le PREGUNTA al despachador si lo desenturna (él decide).
@@ -102,6 +109,11 @@
     let timerDesp = null;
     let fuera = {};              // bus|llegada -> desde cuándo está fuera de las bahías (en este navegador, por día)
     let posponer = {};           // bus|llegada -> no volver a preguntar antes de esta hora
+    let pasoTodo = false;        // v1.38.0: "Lo que pasó" con las 3 horas (si no, la última hora)
+    let cambiosCc = [];          // v1.38.0: fila_cambios del punto Almacentro (sacados / añadidos)
+    let cambiosCcOk = false;
+    let cambiosCcNo = false;     // la base no tiene la función: no se vuelve a pedir
+    let cambiosCcUltima = 0;
 
     function app() { return window.AeroApp || null; }
 
@@ -196,7 +208,11 @@
     // ---------------------------------------------------------------- la lista del CC
     function armarLista() {
         const ahora = Date.now();
-        const lista = [], dePaso = [], viejos = [];
+        const lista = [], dePaso = [], viejos = [], repetidos = [];
+        // v1.38.0: el mismo bus dos veces (15-dic: el 757 con el GPS viejo, que ya no está en Sonar, y con el nuevo).
+        // Si una de sus filas tiene GPS y la otra no, la que no tiene GPS no cuenta.
+        const conGps = {};
+        filas.forEach(function (r) { if (posicionDe(r.mid)) conGps[bus(r.interno)] = true; });
         filas.slice().sort(function (a, b) {
             return (ms(a.llego_en) || 0) - (ms(b.llego_en) || 0) || (a.pos || 0) - (b.pos || 0);
         }).forEach(function (r) {
@@ -208,12 +224,13 @@
                         aMano: r.llegada_tipo === "a_mano", turnoPrograma: r.pos,
                         vehicleId: r.vehicle_id || r.mid, driver: r.driver_id || "" };
             b.despachado = yaDespachado(b);
-            if (DE_PASO[it]) dePaso.push(b);
+            if (conGps[b.interno] && !pos) repetidos.push(b);
+            else if (DE_PASO[it]) dePaso.push(b);
             else if (llego && ahora - llego > FANTASMA_H * 3600000 && !gpsReciente) viejos.push(b);
             else lista.push(b);
         });
         lista.forEach(function (b, i) { b.turno = i + 1; });
-        return { lista: lista, dePaso: dePaso, viejos: viejos };
+        return { lista: lista, dePaso: dePaso, viejos: viejos, repetidos: repetidos };
     }
 
     function guardarFoto(lista) {
@@ -334,7 +351,7 @@
         const juntos = enBahias.filter(function (x) { return salioCerca(x.interno, t); });
         const enPunto = enBahias.filter(function (x) { return juntos.indexOf(x) < 0; });
         const r = {
-            turno: yo.turno, de: foto.buses.length,
+            turno: yo.turno, de: foto.buses.length, llego: yo.llego || null,
             res: enPunto.length ? "salto" : (reales.length - juntos.length ? "explicado" : "orden"),
             saltados: enPunto.map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
             fuera: reales.filter(function (x) { return enBahias.indexOf(x) < 0; }).map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
@@ -348,6 +365,20 @@
         return r;
     }
 
+    // v1.38.0: lo despacharon con otro itinerario (p. ej. el 4507) estando en la lista: también salió de aquí.
+    // Solo se sabe si esta pantalla lo vio en la lista hasta 2 min antes del despacho (o ya lo había anotado hoy).
+    function salioDeLaLista(d) {
+        if (salidas[claveDesp(d)]) return true;
+        const t = ms(d.created_at), b = bus(d.interno);
+        if (!t) return false;
+        const lovio = historial.some(function (h) {
+            return h.t >= t - ANTES_DESP_MS && h.t <= t + 40000 && h.buses.some(function (x) {
+                return x.interno === b && (!x.llego || x.llego < t);
+            });
+        });
+        return lovio && !!evaluar(d);
+    }
+
     function salioCerca(interno, t) {
         return despachos.some(function (d) {
             const td = ms(d.created_at);
@@ -358,14 +389,15 @@
     // ---------------------------------------------------------------- despachar hacia el aeropuerto (4504 / 4505)
     function enBahia(b) { return b.sitio.k === "cc" || b.sitio.k === "alm"; }
 
-    // el despacho 4504/4505 que ya le hicieron después de llegar (el programa lo saca de la lista en la vuelta siguiente)
+    // el despacho que ya le hicieron después de llegar (el programa lo saca de la lista en la vuelta siguiente).
+    // v1.38.0: con cualquier itinerario (antes solo 4504/4505): al que despachan con el 4507 desde aquí también se va.
     function yaDespachado(b) {
         if (!despachosOk) return null;
         const ahora = Date.now();
         let hay = null;
         despachos.forEach(function (d) {
             const it = itId(d.itinerario_id, d.itinerario), t = ms(d.created_at);
-            if (SALE_POR[it] && bus(d.interno) === b.interno && t && (!b.llego || t > b.llego) &&
+            if (!DE_PASO[it] && bus(d.interno) === b.interno && t && (!b.llego || t > b.llego) &&
                 ahora - t < DESPACHADO_MIN * 60000 && (!hay || t > hay.t)) hay = { t: t, it: it };
         });
         return hay;
@@ -490,6 +522,26 @@
         } finally {
             pidiendoDesp = false;
         }
+        cargarCambiosCc();
+    }
+
+    // v1.38.0: lo que sacaron y añadieron a mano en la lista del CC (SQL v23), para "Lo que pasó"
+    async function cargarCambiosCc(ya) {
+        const a = app();
+        if (!a || !activo || cambiosCcNo || (a.gestor && a.gestor())) return;
+        if (!ya && Date.now() - cambiosCcUltima < CAMBIOS_CADA_MS) return;
+        cambiosCcUltima = Date.now();
+        try {
+            const { data, error } = await a.client.rpc("fila_cambios", { p_punto: PUNTO, p_horas: SALIERON_H });
+            if (error) throw error;
+            cambiosCc = data || [];
+            cambiosCcOk = true;
+            pintar();
+        } catch (e) {
+            const t = String((e && (e.code || "")) + " " + (e && e.message || ""));
+            if (/PGRST202|42883|does not exist|Could not find the function/i.test(t)) cambiosCcNo = true;
+            console.warn("[CC] cambios:", e && e.message);
+        }
     }
 
     // ---------------------------------------------------------------- pintar
@@ -503,7 +555,7 @@
         return Object.keys(ultimo).map(function (b) { return ultimo[b]; }).filter(function (d) {
             const it = itId(d.itinerario_id, d.itinerario);
             const t = ms(d.created_at);
-            return BAJAN[it] && t && ahora - t < VIENEN_MAX_MIN * 60000 && !enLista[bus(d.interno)];
+            return BAJAN[it] && t && ahora - t < VIENEN_MAX_MIN * 60000 && !enLista[bus(d.interno)] && !salioDeLaLista(d);
         }).map(function (d) {
             const pos = posicionDe(d.vehicle_id);
             return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), salio: ms(d.created_at), pos: pos,
@@ -516,9 +568,10 @@
         return despachos.filter(function (d) {
             const it = itId(d.itinerario_id, d.itinerario);
             const t = ms(d.created_at);
-            return SALE_POR[it] && t && ahora - t < SALIERON_H * 3600000;
+            if (!t || ahora - t >= SALIERON_H * 3600000 || DE_PASO[it]) return false;
+            return SALE_POR[it] || salioDeLaLista(d);       // v1.38.0: también el que salió de aquí con otro (4507)
         }).map(function (d) {
-            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), t: ms(d.created_at), ev: evaluar(d),
+            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario) || String(d.itinerario || "otro"), t: ms(d.created_at), ev: evaluar(d),
                      obs: /^Pasó adelante/.test(String(d.observaciones || "")) ? String(d.observaciones) : "" };
         });
     }
@@ -532,14 +585,15 @@
         if (badge && filasOk) badge.textContent = String(r.lista.length);
         if (!pane || !activo) return;
         const enLista = {};
-        r.lista.concat(r.dePaso, r.viejos).forEach(function (b) { enLista[b.interno] = true; });
+        r.lista.concat(r.dePaso, r.viejos, r.repetidos).forEach(function (b) { enLista[b.interno] = true; });
         const vienen = despachosOk ? vienenBajando(enLista) : [];
         const sal = despachosOk ? salieron() : [];
         const sigue = r.lista.find(function (b) { return enBahia(b) && !b.despachado; }) || null;
         pintarSigue(r.lista, sigue);
         pintarLista(r, sigue);
         pintarVienen(vienen);
-        pintarSalieron(sal);
+        pintarUltimo(sal);
+        pintarPaso(r, sal);
         pintarCuentas(r.lista.length, vienen.length, sal);
         pintarMapa(r.lista, vienen, sigue);
         const act = document.getElementById("ccActualizado");
@@ -628,6 +682,11 @@
                 r.viejos.map(function (b) { return "<b>" + esc(b.interno) + "</b> (en la lista desde las " + esc(hora(b.llego)) + ")"; }).join(", ") +
                 ": lleva más de " + FANTASMA_H + " horas en la lista sin GPS (fila vieja del programa).");
         }
+        if (r.repetidos.length) {
+            notas.push("Sale" + (r.repetidos.length > 1 ? "n" : "") + " dos veces en la lista del programa: " +
+                r.repetidos.map(function (b) { return "<b>" + esc(b.interno) + "</b> (la de las " + esc(hora(b.llego)) + ")"; }).join(", ") +
+                ". Esa es de un GPS que ya no está en Sonar: aquí cuenta una sola vez, con el GPS que sí funciona.");
+        }
         if (notas.length) h += '<div class="cc-notas">' + notas.map(function (n) { return "<p>" + n + "</p>"; }).join("") + "</div>";
         el.innerHTML = h;
     }
@@ -645,28 +704,134 @@
         }).join("") + "</ul>";
     }
 
-    function pintarSalieron(s) {
-        const el = document.getElementById("ccSalieron");
+    // ---------------------------------------------------------------- v1.38.0: el último que salió y "Lo que pasó"
+    function motivoTxt(lista, codigo) {
+        const m = lista.find(function (x) { return x[0] === codigo; });
+        return m ? m[1] : String(codigo || "");
+    }
+
+    function haceTxt(t) {
+        const m = minutos(t);
+        return m == null ? "" : m < 1 ? "hace un momento" : "hace " + textoMin(m);
+    }
+
+    function esperoTxt(x) {
+        return x.ev && x.ev.llego && x.t > x.ev.llego ? textoMin(Math.round((x.t - x.ev.llego) / 60000)) : "";
+    }
+
+    function salioTxt(x) {
+        return "con <b>" + esc(x.it) + "</b>" + (SALE_POR[x.it] ? " por " + esc(SALE_POR[x.it]) : "");
+    }
+
+    // ¿salió en orden? (solo se sabe si esta pantalla estaba abierta cuando salió)
+    function chipResultado(ev) {
+        if (!ev) return '<span class="cc-res cc-res-nd" title="Esta pantalla no estaba abierta cuando salió">puesto sin dato</span>';
+        const con = ev.juntos && ev.juntos.length ? " · salió junto con el " + ev.juntos.join(", ") : "";
+        if (ev.res === "orden") return '<span class="cc-res cc-res-ok">✓ En orden · iba ' + esc(ev.turno) + ".º" + esc(con) + "</span>";
+        if (ev.res === "salto") {
+            return '<span class="cc-res cc-res-mal">✗ Se saltó ' + (ev.saltados.length > 1 ? "a los " : "al ") +
+                ev.saltados.map(function (y) { return esc(y.bus) + " (" + esc(textoBahia(y.sitio)) + ")"; }).join(", ") +
+                " · iba " + esc(ev.turno) + ".º</span>";
+        }
+        return '<span class="cc-res cc-res-med">≈ Iba ' + esc(ev.turno) + ".º · el de adelante no estaba en una bahía (" +
+            ev.fuera.map(function (y) { return esc(y.bus); }).join(", ") + ")</span>";
+    }
+
+    function pintarUltimo(sal) {
+        const el = document.getElementById("ccUltimo");
         if (!el) return;
-        if (!despachosOk) { el.innerHTML = '<div class="loading">Cargando…</div>'; return; }
-        if (!s.length) { el.innerHTML = '<div class="cc-vacio">Nadie ha salido en las últimas ' + SALIERON_H + " horas.</div>"; return; }
-        el.innerHTML = '<ul class="cc-items">' + s.map(function (x) {
-            let ev = '<span class="cc-ev cc-ev-nd" title="Esta pantalla no estaba abierta cuando salió">sin dato del puesto (la pantalla no estaba abierta)</span>';
-            if (x.ev) {
-                const con = x.ev.juntos && x.ev.juntos.length ? " · salió junto con el " + x.ev.juntos.join(", ") : "";
-                if (x.ev.res === "orden") ev = '<span class="cc-ev cc-ev-ok">✓ en orden · iba ' + esc(x.ev.turno) + ".º" + esc(con) + "</span>";
-                else if (x.ev.res === "salto") {
-                    ev = '<span class="cc-ev cc-ev-mal">✗ iba ' + esc(x.ev.turno) + ".º · esperaban en el punto: " +
-                        x.ev.saltados.map(function (y) { return esc(y.bus) + " (" + esc(SITIO[y.sitio].txt.toLowerCase().replace("en la ", "")) + ")"; }).join(", ") + "</span>";
-                } else {
-                    ev = '<span class="cc-ev cc-ev-med">≈ iba ' + esc(x.ev.turno) + ".º · el de adelante no estaba en una bahía (" +
-                        x.ev.fuera.map(function (y) { return esc(y.bus); }).join(", ") + ")</span>";
-                }
-            }
-            return '<li><span class="cc-item-bus">' + esc(x.interno) + '</span><span class="cc-item-txt">' + esc(hora(x.t)) +
-                " · salió con " + esc(x.it) + " por " + esc(SALE_POR[x.it]) + "</span>" + ev +
-                (x.obs ? '<span class="cc-item-extra">' + esc(x.obs) + "</span>" : "") + "</li>";
-        }).join("") + "</ul>";
+        if (!despachosOk) { el.innerHTML = '<div class="cc-ultimo cc-ultimo-vacio">Cargando los despachos…</div>'; return; }
+        if (!sal.length) {
+            el.innerHTML = '<div class="cc-ultimo cc-ultimo-vacio"><span class="cc-ultimo-lbl">Último que salió</span>' +
+                "Nadie ha salido de aquí en las últimas " + SALIERON_H + " horas.</div>";
+            return;
+        }
+        const x = sal[0], esp = esperoTxt(x);
+        const antes = sal.slice(1, 4).map(function (y) { return "<b>" + esc(y.interno) + "</b> " + esc(hora(y.t)); }).join(" · ");
+        el.innerHTML =
+            '<div class="cc-ultimo">' +
+            '<span class="cc-ultimo-lbl">Último que salió</span>' +
+            '<div class="cc-ultimo-fila">' +
+            '<span class="cc-ultimo-bus">' + esc(x.interno) + "</span>" +
+            '<div class="cc-ultimo-info">' +
+            '<span class="cc-ultimo-que"><b>' + esc(hora(x.t)) + "</b> · " + esc(haceTxt(x.t)) + " · salió " + salioTxt(x) +
+            (esp ? " · esperó " + esc(esp) : "") + "</span>" +
+            chipResultado(x.ev) +
+            "</div></div>" +
+            (antes ? '<div class="cc-ultimo-antes">Antes salieron: ' + antes + "</div>" : "") +
+            "</div>";
+    }
+
+    function eventosPaso(r, sal) {
+        const desde = Date.now() - (pasoTodo ? SALIERON_H * 60 : PASO_MIN) * 60000;
+        const ev = [], vistos = {};
+        sal.forEach(function (x) { if (x.t >= desde) ev.push({ t: x.t, k: "sale", x: x }); });
+        // llegadas: los que están en la lista (el añadido a mano sale como "añadido" si se pudieron leer los cambios)
+        r.lista.forEach(function (b) {
+            vistos[claveBus(b)] = true;
+            if (b.aMano && cambiosCcOk) return;
+            if (b.llego && b.llego >= desde) ev.push({ t: b.llego, k: "llega", b: b });
+        });
+        // y los que ya se fueron, si esta pantalla los vio en la lista
+        historial.forEach(function (h) {
+            h.buses.forEach(function (x) {
+                const k = claveBus(x);
+                if (vistos[k] || !x.llego || x.llego < desde) return;
+                vistos[k] = true;
+                ev.push({ t: x.llego, k: "llega", b: { interno: x.interno, llego: x.llego }, ido: true });
+            });
+        });
+        cambiosCc.forEach(function (c) {
+            const t = ms(c.hora);
+            if (!t || t < desde || (c.tipo === "sacado" && c.movido)) return;      // el cambio de puesto sale en su "añadido"
+            ev.push({ t: t, k: c.tipo === "sacado" ? "saca" : (c.movido ? "mueve" : "anade"), c: c });
+        });
+        return ev.sort(function (a, b) { return b.t - a.t; });
+    }
+
+    const ETIQUETA = { sale: "Salió", llega: "Llegó", saca: "Sacado", anade: "Añadido", mueve: "Movido" };
+
+    function filaPaso(e) {
+        let num = "", txt = "", res = "";
+        if (e.k === "sale") {
+            const esp = esperoTxt(e.x);
+            num = e.x.interno;
+            txt = salioTxt(e.x) + (esp ? " · esperó " + esc(esp) : "");
+            res = chipResultado(e.x.ev) + (e.x.obs ? '<span class="cc-paso-nota">' + esc(e.x.obs) + "</span>" : "");
+        } else if (e.k === "llega") {
+            const b = e.b;
+            num = b.interno;
+            if (e.ido) txt = "a la lista";
+            else if (b.despachado) txt = "a la lista · ya lo despacharon";
+            else txt = "a la lista · va <b>" + esc(b.turno) + ".º</b>" + (b.aMano ? " (a mano)" : "");
+        } else {
+            const c = e.c, saca = e.k === "saca";
+            num = bus(c.interno);
+            txt = esc(motivoTxt(saca ? MOTIVOS_SACAR : MOTIVOS_ANADIR, c.motivo)) + (c.nota ? " — " + esc(c.nota) : "");
+            if (c.estado === "deshecho") res = '<span class="cc-res cc-res-nd">deshecho</span>';
+        }
+        return '<li class="cc-paso-fila cc-paso-' + e.k + '">' +
+            '<span class="cc-paso-hora">' + esc(hora(e.t)) + "</span>" +
+            '<span class="cc-paso-etq">' + esc(ETIQUETA[e.k]) + "</span>" +
+            '<span class="cc-paso-bus">' + esc(num) + "</span>" +
+            '<span class="cc-paso-txt">' + txt + "</span>" +
+            (res ? '<span class="cc-paso-res">' + res + "</span>" : "") + "</li>";
+    }
+
+    function pintarPaso(r, sal) {
+        const el = document.getElementById("ccPaso");
+        if (!el) return;
+        const cuando = document.getElementById("ccPasoCuando");
+        if (cuando) cuando.textContent = pasoTodo ? "(últimas " + SALIERON_H + " horas)" : "(última hora)";
+        const mas = document.getElementById("ccPasoMas");
+        if (mas) mas.textContent = pasoTodo ? "Ver solo la última hora" : "Ver las " + SALIERON_H + " horas";
+        if (!filasOk || !despachosOk) { el.innerHTML = '<div class="loading">Cargando…</div>'; return; }
+        const ev = eventosPaso(r, sal);
+        if (!ev.length) {
+            el.innerHTML = '<div class="cc-vacio">No ha pasado nada ' + (pasoTodo ? "en las últimas " + SALIERON_H + " horas." : "en la última hora.") + "</div>";
+            return;
+        }
+        el.innerHTML = '<ol class="cc-paso">' + ev.map(filaPaso).join("") + "</ol>";
     }
 
     function pintarCuentas(n, vienen, sal) {
@@ -772,6 +937,7 @@
             cerrarVentana();
             app().toast("success", "El " + interno + " salió de la lista del centro comercial.");
             cargarLista();
+            cargarCambiosCc(true);
         };
     }
 
@@ -879,6 +1045,7 @@
             cerrarVentana();
             app().toast("success", "Listo: el " + interno + " entra a la lista en menos de un minuto.");
             cargarLista();
+            cargarCambiosCc(true);
         };
     }
 
@@ -917,6 +1084,7 @@
         if (s) { abrirSacar(s.getAttribute("data-sacar")); return; }
         const d = ev.target.closest && ev.target.closest("[data-despachar]");
         if (d) { despachar(d.getAttribute("data-despachar")); return; }
+        if (ev.target.closest && ev.target.closest("#ccPasoMas")) { pasoTodo = !pasoTodo; pintar(); return; }
         if (ev.target.closest && ev.target.closest("#ccAnadir")) abrirAnadir();
     });
     document.addEventListener("keydown", function (ev) {

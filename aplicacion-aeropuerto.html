@@ -340,7 +340,11 @@
                     <button type="button" id="ccAnadir" class="btn btn-primary">Añadir bus</button>
                 </div>
             </div>
-            <div id="ccSigue"></div>
+            <!-- v1.38.0: arriba, quién sigue y el último que salió -->
+            <div class="cc-ahora">
+                <div id="ccSigue"></div>
+                <div id="ccUltimo"></div>
+            </div>
             <div id="ccCuentas" class="cc-cuentas"></div>
             <div class="cc-grid">
                 <div class="cc-col">
@@ -349,11 +353,19 @@
                         <div id="ccLista" class="cc-tabla-box"></div>
                     </section>
                     <section class="cc-card">
-                        <h3>Salieron <small>(últimas 3 horas)</small></h3>
-                        <div id="ccSalieron"></div>
+                        <h3>Vienen bajando <small>(despachados del aeropuerto con 4507)</small></h3>
+                        <div id="ccVienen"></div>
                     </section>
                 </div>
                 <div class="cc-col">
+                    <!-- v1.38.0: lo que pasó (salió, llegó, sacado, añadido), lo más nuevo arriba -->
+                    <section class="cc-card">
+                        <div class="cc-card-cabeza">
+                            <h3>Lo que pasó <small id="ccPasoCuando">(última hora)</small></h3>
+                            <button type="button" id="ccPasoMas" class="cc-paso-mas">Ver las 3 horas</button>
+                        </div>
+                        <div id="ccPaso" class="cc-paso-box"></div>
+                    </section>
                     <section class="cc-card">
                         <h3>Mapa <small>(cada bus en su punto del GPS)</small></h3>
                         <div id="ccMapa"></div>
@@ -363,10 +375,6 @@
                             <span><span class="cc-punto" style="background:#98a2b3"></span>viene bajando</span>
                             <span>verde: bahía del CC · azul: bahía de Almacentro</span>
                         </div>
-                    </section>
-                    <section class="cc-card">
-                        <h3>Vienen bajando <small>(despachados del aeropuerto con 4507)</small></h3>
-                        <div id="ccVienen"></div>
                     </section>
                 </div>
             </div>
