@@ -254,6 +254,7 @@
         pestana: function () { return activeTab; },
         toast: function (kind, msg) { showToast(kind, msg); },
         gestor: function () { return GESTOR; },
+        flota: function () { return internosFlota; },   // v1.37.0: mid -> interno de los 51 buses (Añadir del CC)
         // v1.37.0: la pestaña Centro comercial despacha con la misma ventana de "Asignar" (4504 / 4505)
         despachar: function (row, opciones) { openAssignModal(row, opciones); },
     };

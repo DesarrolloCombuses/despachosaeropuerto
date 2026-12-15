@@ -719,7 +719,8 @@
         v.innerHTML = '<div class="cc-ventana-caja">' + html + "</div>";
         v.hidden = false;
         const f = v.querySelector("select, input, textarea");
-        if (f) setTimeout(function () { f.focus(); }, 30);
+        const tactil = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+        if (f && !tactil) setTimeout(function () { f.focus(); }, 30);
         return v;
     }
 
@@ -758,11 +759,69 @@
         };
     }
 
+    // v1.37.0: los 51 buses de la flota para escoger, cada uno con dónde está ahora
+    function busesParaEscoger() {
+        const a = app();
+        const flota = (a && a.flota && a.flota()) || {};
+        const r = armarLista();
+        const enLista = {}, dePaso = {};
+        r.lista.forEach(function (b) { enLista[b.interno] = b; });
+        r.dePaso.forEach(function (b) { dePaso[b.interno] = true; });
+        const vistos = {}, out = [];
+        Object.keys(flota).forEach(function (mid) {
+            const interno = bus(flota[mid]);
+            if (!interno || vistos[interno]) return;
+            vistos[interno] = true;
+            const pos = posicionDe(mid);
+            const fresco = pos && pos.t && Date.now() - pos.t < 30 * 60000;
+            out.push({ interno: interno, enLista: enLista[interno] || null, dePaso: !!dePaso[interno],
+                       sitio: fresco ? sitioDe(pos) : { k: "sin", m: null } });
+        });
+        return out.sort(function (x, y) { return (Number(x.interno) || 0) - (Number(y.interno) || 0) || x.interno.localeCompare(y.interno); });
+    }
+
+    function textoChip(x) {
+        if (x.enLista && x.enLista.despachado) return "ya despachado";
+        if (x.enLista) return "en la lista " + x.enLista.turno + ".º";
+        if (x.dePaso) return "de paso";
+        if (x.sitio.k === "cc") return "bahía CC";
+        if (x.sitio.k === "alm") return "bahía Almac.";
+        if (x.sitio.k === "pas") return "pasajeros";
+        if (x.sitio.k === "cerca" || x.sitio.k === "lejos") return "a " + distTxt(x.sitio.m);
+        return "sin GPS";
+    }
+
+    function pintarBusesTodos(v, buses) {
+        const caja = v.querySelector("#ccBusesTodos");
+        const q = bus(v.querySelector("#ccBus").value);
+        if (!buses.length) { caja.innerHTML = '<div class="cc-vacio">Cargando los buses…</div>'; return; }
+        const vis = buses.filter(function (x) { return !q || x.interno.indexOf(q) >= 0; });
+        caja.innerHTML = vis.length ? vis.map(function (x) {
+            const cerca = !x.enLista && (x.sitio.k === "cc" || x.sitio.k === "alm" || x.sitio.k === "pas" || x.sitio.k === "cerca");
+            const cls = "cc-chip-bus" + (x.interno === q ? " cc-chip-elegido" : "") + (x.enLista ? " cc-chip-en-lista" : "") +
+                (cerca ? " cc-chip-cerca" : "");
+            return '<button type="button" class="' + cls + '" data-elegir="' + esc(x.interno) + '" title="' + esc(x.interno + " · " + textoChip(x)) + '">' +
+                "<b>" + esc(x.interno) + "</b><small>" + esc(textoChip(x)) + "</small></button>";
+        }).join("") : '<div class="cc-vacio">Ningún bus con ese número.</div>';
+        const info = v.querySelector("#ccBusInfo");
+        const x = buses.find(function (y) { return y.interno === q; });
+        let t = "";
+        if (x && x.enLista) t = "El " + x.interno + " ya está en la lista (" + x.enLista.turno + ".º): se cambia al puesto que escoja.";
+        else if (x) t = "El " + x.interno + ": " + (x.sitio.k === "cc" || x.sitio.k === "alm" ? SITIO[x.sitio.k].txt.toLowerCase()
+            : x.sitio.k === "sin" ? "sin GPS reciente" : textoDonde({ sitio: x.sitio })) + ".";
+        info.textContent = t;
+        info.hidden = !t;
+    }
+
     function abrirAnadir() {
+        const buses = busesParaEscoger();
         const v = ventana(
             "<h3>Añadir un bus a la lista del centro comercial</h3>" +
-            '<p class="cc-ventana-ayuda">Si el bus ya está en la lista, se cambia de puesto. Entra en menos de un minuto.</p>' +
-            '<label>Número del bus<input id="ccBus" inputmode="numeric" maxlength="6" autocomplete="off"></label>' +
+            '<p class="cc-ventana-ayuda">Toque el bus (están los ' + (buses.length || 51) + ") o escriba el número. " +
+            "Si el bus ya está en la lista, se cambia de puesto. Entra en menos de un minuto.</p>" +
+            '<label>Número del bus<input id="ccBus" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="Escriba para buscar"></label>' +
+            '<div id="ccBusesTodos" class="cc-buses-todos" aria-label="Todos los buses"></div>' +
+            '<div id="ccBusInfo" class="cc-bus-info" hidden></div>' +
             '<label>Dónde lo pone<select id="ccDonde"><option value="primero">De primero (prelación)</option>' +
             '<option value="ultimo">De último (llega ahora)</option></select></label>' +
             '<label>Motivo<select id="ccMotivo">' + opciones(MOTIVOS_ANADIR) + "</select></label>" +
@@ -771,10 +830,23 @@
             '<div class="cc-ventana-botones"><button type="button" class="btn" data-cerrar>Cancelar</button>' +
             '<button type="button" class="btn btn-primary" id="ccConfirmar">Añadir</button></div>');
         v.querySelector("[data-cerrar]").onclick = cerrarVentana;
+        const entrada = v.querySelector("#ccBus");
+        entrada.addEventListener("input", function () { pintarBusesTodos(v, buses); });
+        v.querySelector("#ccBusesTodos").addEventListener("click", function (ev) {
+            const b = ev.target.closest && ev.target.closest("[data-elegir]");
+            if (!b) return;
+            entrada.value = b.getAttribute("data-elegir");
+            errorVentana("");
+            pintarBusesTodos(v, buses);
+        });
+        pintarBusesTodos(v, buses);
         v.querySelector("#ccConfirmar").onclick = async function () {
             const interno = bus(v.querySelector("#ccBus").value);
             const motivo = v.querySelector("#ccMotivo").value, nota = v.querySelector("#ccNota").value.trim();
-            if (!/^[0-9A-Za-z]{1,6}$/.test(interno)) return errorVentana("Escriba el número del bus.");
+            if (!/^[0-9A-Za-z]{1,6}$/.test(interno)) return errorVentana("Toque el bus o escriba su número.");
+            if (buses.length && !buses.some(function (x) { return x.interno === interno; })) {
+                return errorVentana("El " + interno + " no está entre los " + buses.length + " buses. Toque uno de la lista.");
+            }
             if (!motivo) return errorVentana("Escoja el motivo.");
             if (nota.length < 3) return errorVentana("Escriba por qué lo añade (el conductor lo va a ver).");
             let llego = Date.now();
