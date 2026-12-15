@@ -5,7 +5,7 @@
 // - Tiles del mapa (OSM):               Network First con fallback a cache
 // - API Supabase REST + Edge Functions: Network Only (datos frescos siempre)
 
-const VERSION = "v1.36.0";
+const VERSION = "v1.37.0";
 const CACHE_APP = "jmc-app-" + VERSION;
 const CACHE_CDN = "jmc-cdn-" + VERSION;
 const CACHE_TILES = "jmc-tiles-" + VERSION;
@@ -24,9 +24,11 @@ const APP_SHELL = [
     "./css/vuelos-pasajeros.css",
     "./css/conductor-biometrico.css",
     "./css/cambios-lista.css",
+    "./css/centro-comercial.css",
     "./css/gestores.css",
     "./js/config.js",
     "./js/main.js",
+    "./js/centro-comercial.js",
     "./js/excel-xlsx.js",
     "./manifest.webmanifest",
     "./manifest-gestores.webmanifest",

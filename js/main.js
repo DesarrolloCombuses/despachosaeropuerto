@@ -246,6 +246,15 @@
     let cambiosTimer = null;
     let cambiosUltima = 0;
 
+    // v1.37.0 (prueba): la pestaña del centro comercial (js/centro-comercial.js) usa esto. Sin ese archivo no pasa nada.
+    window.AeroApp = {
+        client: client,
+        cfg: cfg,
+        posiciones: function () { return posiciones; },
+        pestana: function () { return activeTab; },
+        toast: function (kind, msg) { showToast(kind, msg); },
+    };
+
     function textoMotivo(lista, codigo) {
         const m = lista.find(function (x) { return x[0] === codigo; });
         return m ? m[1] : (codigo === "movido" ? "Cambio de puesto" : String(codigo || ""));
@@ -717,6 +726,7 @@
                 map.invalidateSize();
             }, 50);
         }
+        if (name === "cc" && window.CentroComercial) window.CentroComercial.mostrar();   // v1.37.0 (prueba)
         if (GESTOR) { refrescarGestor({ tab: true }); return; } // v1.33.0: solo lo de esta pestaña
         // Cargar despachos cuando se entra a esa pestaña (si no se ha cargado todavía)
         if (name === "despachos" && !despachos.length && !despachosLoading) {
@@ -3328,6 +3338,7 @@
             renderMap();
             if (activeTab === "vuelos" && vuelos.length) renderVuelos();   // v1.29.0: el turno de cada bus en la fila
             programarCargarCambios();   // v1.36.0: quién sacó o añadió buses a mano
+            if (window.CentroComercial) window.CentroComercial.filasCambiaron();   // v1.37.0: la lista del CC
             setLastUpdate();
             // v1.33.0: antes aquí la espera volvía a 2 s aunque la conexión en vivo siguiera caída, y la app se quedaba
             // bajando todo cada 2 s. Ahora solo vuelve a 2 s cuando la conexión en vivo está bien.
@@ -3352,6 +3363,7 @@
             posiciones = data || [];
             renderMap();
             renderChipsAndTable();
+            if (window.CentroComercial) window.CentroComercial.posicionesCambiaron();   // v1.37.0
         } catch (err) {
             console.warn("Error cargando posiciones de flota:", err);
         }

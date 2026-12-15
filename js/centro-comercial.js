@@ -1,0 +1,618 @@
+/* global L */
+/* ============================================================================
+   Pestaña "Centro comercial" (v1.37.0, PRUEBA del 14-dic-2026)
+   ----------------------------------------------------------------------------
+   La lista del centro comercial (CC San Diego) es la lista de Almacentro del programa (enturne_filas, punto
+   "Almacentro"): el bus despachado del aeropuerto con el 4507 (o el 3385) entra apenas llega abajo (cruza la
+   glorieta de San Diego), en orden de llegada, y sale cuando lo vuelven a despachar (4504 desde la bahía del CC,
+   4505 desde la bahía de Almacentro, o cualquier otro) o si pasa 30 min lejos.
+
+   Aquí se ve, en vivo:
+     - quién sigue y dónde está cada bus de la lista (bahía del CC, bahía de Almacentro, dejando pasajeros, cerca,
+       lejos), con el GPS de Sonar (sonar_posiciones, la misma que usa el mapa);
+     - los que vienen bajando (despachados con 4507/3385 que todavía no llegan);
+     - los que salieron en las últimas 3 horas, y si salieron en orden (cuando esta pantalla estaba abierta);
+     - un mapa con cada bus en su punto exacto del GPS;
+     - sacar o añadir un bus con el motivo (SQL v23: fila_sacar / fila_anadir con el punto Almacentro).
+
+   No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
+   pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
+   ========================================================================== */
+(function () {
+    "use strict";
+
+    const PUNTO = "Almacentro";
+    const GLORIETA = [6.237217, -75.569786];          // "Fin centro cc sandiego" (fin del 4507)
+    const EXPOSICIONES = [6.23899, -75.57256];        // donde dejan pasajeros
+    const BAHIA_CC = [[6.2358, -75.5696], [6.2368, -75.5696], [6.2368, -75.5683], [6.2358, -75.5683]];      // sale el 4504
+    const BAHIA_ALM = [[6.2360, -75.5720], [6.2372, -75.5720], [6.2372, -75.5703], [6.2360, -75.5703]];     // sale el 4505
+    const LEJOS_M = 750;
+    const PASAJEROS_M = 180;
+    const GPS_VIEJO_MIN = 15;
+    const FANTASMA_H = 4;              // en la lista más de 4 h y sin GPS: fila vieja que se quedó pegada
+    const ANTES_MIN = 3;               // el de adelante tiene que haber llegado al menos 3 min antes para contar
+    const VIENEN_MAX_MIN = 150;        // un despacho de bajada de hace más de esto ya no "viene"
+    const SALIERON_H = 3;
+    const ACTIVO_CADA_MS = 20000;      // con la pestaña abierta: despachos cada 20 s (la lista llega en vivo)
+    const NOMBRE_A_ID = {
+        aeropuertotunelccsandiego: "4507", aeropuertosandiegotunel: "3385", ccsandiegotunelaeropuerto: "4504",
+        almacentrotunelaeropuerto: "4505", aeropuertotunelexposicionesnutibara: "4503", aeropuertoexposiciones: "4413",
+        nutibaraexposicionestunelaeropuerto: "4502", aeropuertoautopistaterminalnorte: "4501",
+        terminalnorteautopistaaeropuerto: "4500",
+    };
+    const BAJAN = { "4507": true, "3385": true };
+    const SALE_POR = { "4504": "la bahía del CC", "4505": "la bahía de Almacentro" };
+    const DE_PASO = { "4503": true, "4413": true };
+    const SITIO = {
+        cc: { txt: "En la bahía del CC", cls: "cc" },
+        alm: { txt: "En la bahía de Almacentro", cls: "alm" },
+        pas: { txt: "Dejando pasajeros", cls: "pas" },
+        cerca: { txt: "Cerca", cls: "cerca" },
+        lejos: { txt: "Lejos", cls: "lejos" },
+        sin: { txt: "Sin GPS", cls: "sin" },
+    };
+    const MOTIVOS_SACAR = [
+        ["dano", "Daño mecánico"],
+        ["fuera_de_servicio", "Sale de servicio / fin de turno"],
+        ["cambio_conductor", "Cambio de conductor"],
+        ["despachado_radio", "Ya salió (despachado por radio)"],
+        ["no_esta", "No está en el punto"],
+        ["otro", "Otro motivo"],
+    ];
+    const MOTIVOS_ANADIR = [
+        ["prelacion", "Prelación"],
+        ["gps_danado", "GPS dañado"],
+        ["no_lo_metio", "El sistema no lo metió"],
+        ["sacado_por_error", "Lo sacaron por error"],
+        ["otro", "Otro motivo"],
+    ];
+
+    let activo = false;          // se abrió la pestaña al menos una vez: desde ahí se piden los datos
+    let filas = [];              // enturne_filas del punto Almacentro
+    let filasOk = false;
+    let despachos = [];          // despachos_realizados de las últimas horas
+    let despachosOk = false;
+    let historial = [];          // fotos de la lista (para saber en qué puesto iba el que salió)
+    let salidas = {};            // clave del despacho -> cómo salió (se guarda en este navegador, por día)
+    let mapa = null;
+    let capaBuses = null;
+    let pidiendoLista = false;
+    let pidiendoDesp = false;
+    let otraVezLista = false;
+    let timerLista = null;
+    let timerDesp = null;
+
+    function app() { return window.AeroApp || null; }
+
+    // ---------------------------------------------------------------- utilidades
+    function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+    }
+
+    function hora(t) {
+        if (!t) return "—";
+        return new Date(t).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/Bogota" });
+    }
+
+    function ms(iso) {
+        const t = iso ? Date.parse(iso) : NaN;
+        return isNaN(t) ? null : t;
+    }
+
+    function minutos(desde) {
+        return desde ? Math.max(0, Math.round((Date.now() - desde) / 60000)) : null;
+    }
+
+    function textoMin(m) {
+        if (m == null) return "";
+        if (m < 60) return m + " min";
+        return Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " min";
+    }
+
+    function metros(a, b) {
+        const R = 6371000, r = Math.PI / 180;
+        const dLat = (b[0] - a[0]) * r, dLon = (b[1] - a[1]) * r;
+        const x = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLon / 2) ** 2;
+        return 2 * R * Math.asin(Math.sqrt(x));
+    }
+
+    function distTxt(m) {
+        return m < 1000 ? Math.round(m / 10) * 10 + " m" : (m / 1000).toFixed(1).replace(".", ",") + " km";
+    }
+
+    function dentro(lat, lon, rect) {
+        const lats = rect.map(function (p) { return p[0]; }), lons = rect.map(function (p) { return p[1]; });
+        return lat >= Math.min.apply(null, lats) && lat <= Math.max.apply(null, lats) &&
+            lon >= Math.min.apply(null, lons) && lon <= Math.max.apply(null, lons);
+    }
+
+    function itId(id, nombre) {
+        const s = String(id == null ? "" : id).trim();
+        if (/^\d+$/.test(s)) return s;
+        const k = String(nombre || s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, "");
+        return NOMBRE_A_ID[k] || null;
+    }
+
+    function bus(v) {
+        return String(v == null ? "" : v).trim().replace(/^0+/, "");
+    }
+
+    function diaOficial() {          // de 2:30 a 2:30, hora de Colombia
+        const d = new Date(Date.now() - 5 * 3600000 - 150 * 60000);
+        return d.toISOString().slice(0, 10);
+    }
+
+    // ---------------------------------------------------------------- dónde está cada bus (GPS de Sonar)
+    function posicionDe(mid) {
+        const a = app();
+        if (!a || !mid) return null;
+        const p = (a.posiciones() || []).find(function (x) { return String(x.mid) === String(mid); });
+        if (!p || p.lat == null || p.lon == null) return null;
+        return { lat: Number(p.lat), lon: Number(p.lon), speed: Number(p.speed || 0), t: ms(p.gps_gmt) };
+    }
+
+    function sitioDe(pos) {
+        if (!pos) return { k: "sin", m: null };
+        const m = metros([pos.lat, pos.lon], GLORIETA);
+        if (dentro(pos.lat, pos.lon, BAHIA_CC)) return { k: "cc", m: m };
+        if (dentro(pos.lat, pos.lon, BAHIA_ALM)) return { k: "alm", m: m };
+        if (metros([pos.lat, pos.lon], EXPOSICIONES) < PASAJEROS_M) return { k: "pas", m: m };
+        return { k: m <= LEJOS_M ? "cerca" : "lejos", m: m };
+    }
+
+    function chipSitio(s, pos) {
+        const d = SITIO[s.k];
+        let txt = d.txt;
+        if (s.k === "cerca" || s.k === "lejos") txt += " (a " + distTxt(s.m) + ")";
+        const viejo = pos && pos.t ? minutos(pos.t) : null;
+        if (viejo != null && viejo >= GPS_VIEJO_MIN) txt += " · GPS de hace " + textoMin(viejo);
+        else if (pos && pos.speed > 5) txt += " · andando";
+        return '<span class="cc-sitio cc-sitio-' + d.cls + '">' + esc(txt) + "</span>";
+    }
+
+    // ---------------------------------------------------------------- la lista del CC
+    function armarLista() {
+        const ahora = Date.now();
+        const lista = [], dePaso = [], viejos = [];
+        filas.slice().sort(function (a, b) {
+            return (ms(a.llego_en) || 0) - (ms(b.llego_en) || 0) || (a.pos || 0) - (b.pos || 0);
+        }).forEach(function (r) {
+            const it = itId(r.itinerario_id, r.itinerario);
+            const llego = ms(r.llego_en);
+            const pos = posicionDe(r.mid);
+            const gpsReciente = pos && pos.t && ahora - pos.t < 30 * 60000;
+            const b = { interno: bus(r.interno), mid: r.mid, llego: llego, it: it, pos: pos, sitio: sitioDe(pos),
+                        aMano: r.llegada_tipo === "a_mano", turnoPrograma: r.pos };
+            if (DE_PASO[it]) dePaso.push(b);
+            else if (llego && ahora - llego > FANTASMA_H * 3600000 && !gpsReciente) viejos.push(b);
+            else lista.push(b);
+        });
+        lista.forEach(function (b, i) { b.turno = i + 1; });
+        return { lista: lista, dePaso: dePaso, viejos: viejos };
+    }
+
+    function guardarFoto(lista) {
+        const ahora = Date.now();
+        const foto = lista.map(function (b) {
+            return { interno: b.interno, llego: b.llego, turno: b.turno, sitio: b.sitio.k };
+        });
+        const ult = historial[historial.length - 1];
+        const igual = ult && JSON.stringify(ult.buses) === JSON.stringify(foto);
+        if (!igual || ahora - ult.t > 15000) historial.push({ t: ahora, buses: foto });
+        historial = historial.filter(function (h) { return ahora - h.t < 40 * 60000; });
+    }
+
+    // ---------------------------------------------------------------- salidas: ¿en orden?
+    function cargarSalidas() {
+        try {
+            const s = JSON.parse(localStorage.getItem("cc_salidas") || "{}");
+            salidas = s && s.dia === diaOficial() ? s.v || {} : {};
+        } catch (_) { salidas = {}; }
+    }
+
+    function guardarSalidas() {
+        try { localStorage.setItem("cc_salidas", JSON.stringify({ dia: diaOficial(), v: salidas })); } catch (_) { /* sin espacio */ }
+    }
+
+    function claveDesp(d) { return bus(d.interno) + "|" + d.created_at; }
+
+    function evaluar(d) {
+        const k = claveDesp(d);
+        if (salidas[k]) return salidas[k];
+        const t = ms(d.created_at);
+        const b = bus(d.interno);
+        // la última foto de la lista (hasta 40 s después del despacho: el programa lo saca en la vuelta siguiente)
+        let foto = null;
+        for (let i = historial.length - 1; i >= 0; i--) {
+            const h = historial[i];
+            if (h.t <= t + 40000 && h.buses.some(function (x) { return x.interno === b; })) { foto = h; break; }
+        }
+        if (!foto) return null;      // la pantalla no estaba abierta cuando salió
+        const yo = foto.buses.find(function (x) { return x.interno === b; });
+        const adelante = foto.buses.filter(function (x) { return x.turno < yo.turno; });
+        const reales = adelante.filter(function (x) { return x.llego && yo.llego && yo.llego - x.llego >= ANTES_MIN * 60000; });
+        const enPunto = reales.filter(function (x) { return x.sitio === "cc" || x.sitio === "alm"; });
+        const r = {
+            turno: yo.turno, de: foto.buses.length,
+            res: enPunto.length ? "salto" : (reales.length ? "explicado" : "orden"),
+            saltados: enPunto.map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
+            fuera: reales.filter(function (x) { return enPunto.indexOf(x) < 0; }).map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
+        };
+        salidas[k] = r;
+        guardarSalidas();
+        return r;
+    }
+
+    // ---------------------------------------------------------------- pedir datos
+    async function cargarLista() {
+        const a = app();
+        if (!a || !activo) return;
+        if (pidiendoLista) { otraVezLista = true; return; }
+        pidiendoLista = true;
+        try {
+            const { data, error } = await a.client.from(a.cfg.TABLA)
+                .select("mid,interno,punto,pos,llego_en,itinerario_id,itinerario,llegada_tipo,lat,lon")
+                .eq("punto", PUNTO);
+            if (error) throw error;
+            filas = data || [];
+            filasOk = true;
+            pintar();
+        } catch (e) {
+            console.warn("[CC] lista:", e && e.message);
+        } finally {
+            pidiendoLista = false;
+            if (otraVezLista) { otraVezLista = false; setTimeout(cargarLista, 500); }
+        }
+    }
+
+    async function cargarDespachos() {
+        const a = app();
+        if (!a || !activo || pidiendoDesp) return;
+        pidiendoDesp = true;
+        try {
+            const desde = new Date(Date.now() - Math.max(SALIERON_H * 60, VIENEN_MAX_MIN) * 60000).toISOString();
+            const { data, error } = await a.client.from(a.cfg.TABLA_REALIZADOS || "despachos_realizados")
+                .select("vehicle_id,interno,itinerario_id,itinerario,estado,cancelled_at,created_at")
+                .gte("created_at", desde)
+                .order("created_at", { ascending: false })
+                .limit(400);
+            if (error) throw error;
+            despachos = (data || []).filter(function (d) {
+                return !d.cancelled_at && String(d.estado || "").toUpperCase() !== "CANCELADO";
+            });
+            despachosOk = true;
+            pintar();
+        } catch (e) {
+            console.warn("[CC] despachos:", e && e.message);
+        } finally {
+            pidiendoDesp = false;
+        }
+    }
+
+    // ---------------------------------------------------------------- pintar
+    function vienenBajando(enLista) {
+        const ahora = Date.now();
+        const ultimo = {};      // bus -> su despacho más nuevo
+        despachos.forEach(function (d) {
+            const b = bus(d.interno);
+            if (!ultimo[b] || ms(d.created_at) > ms(ultimo[b].created_at)) ultimo[b] = d;
+        });
+        return Object.keys(ultimo).map(function (b) { return ultimo[b]; }).filter(function (d) {
+            const it = itId(d.itinerario_id, d.itinerario);
+            const t = ms(d.created_at);
+            return BAJAN[it] && t && ahora - t < VIENEN_MAX_MIN * 60000 && !enLista[bus(d.interno)];
+        }).map(function (d) {
+            const pos = posicionDe(d.vehicle_id);
+            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), salio: ms(d.created_at), pos: pos,
+                     falta: pos ? metros([pos.lat, pos.lon], GLORIETA) : null };
+        }).sort(function (x, y) { return x.salio - y.salio; });
+    }
+
+    function salieron() {
+        const ahora = Date.now();
+        return despachos.filter(function (d) {
+            const it = itId(d.itinerario_id, d.itinerario);
+            const t = ms(d.created_at);
+            return SALE_POR[it] && t && ahora - t < SALIERON_H * 3600000;
+        }).map(function (d) {
+            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), t: ms(d.created_at), ev: evaluar(d) };
+        });
+    }
+
+    function pintar() {
+        const pane = document.getElementById("paneCc");
+        const r = armarLista();
+        if (filasOk) guardarFoto(r.lista);
+        const badge = document.getElementById("tabCcBadge");
+        if (badge && filasOk) badge.textContent = String(r.lista.length);
+        if (!pane || !activo) return;
+        const enLista = {};
+        r.lista.concat(r.dePaso, r.viejos).forEach(function (b) { enLista[b.interno] = true; });
+        const vienen = despachosOk ? vienenBajando(enLista) : [];
+        const sal = despachosOk ? salieron() : [];
+        pintarSigue(r.lista);
+        pintarLista(r);
+        pintarVienen(vienen);
+        pintarSalieron(sal);
+        pintarCuentas(r.lista.length, vienen.length, sal);
+        pintarMapa(r.lista, vienen);
+        const act = document.getElementById("ccActualizado");
+        if (act) act.textContent = "Actualizado " + hora(Date.now());
+    }
+
+    function pintarSigue(lista) {
+        const el = document.getElementById("ccSigue");
+        if (!el) return;
+        if (!filasOk) { el.innerHTML = '<div class="cc-sigue-vacio">Cargando la lista…</div>'; return; }
+        if (!lista.length) { el.innerHTML = '<div class="cc-sigue-vacio">No hay buses en la lista del centro comercial.</div>'; return; }
+        const p = lista[0];
+        const enPunto = p.sitio.k === "cc" || p.sitio.k === "alm";
+        let extra = "";
+        if (!enPunto) {
+            const sig = lista.find(function (b) { return b.sitio.k === "cc" || b.sitio.k === "alm"; });
+            if (sig) extra = '<div class="cc-sigue-ojo">El primero no está en una bahía. El primero que sí está: <b>' +
+                esc(sig.interno) + "</b> (" + esc(sig.turno) + ".º, " + esc(SITIO[sig.sitio.k].txt.toLowerCase()) + ").</div>";
+        }
+        const despues = lista.slice(1, 4).map(function (b) { return "<b>" + esc(b.interno) + "</b>"; }).join(" · ");
+        el.innerHTML =
+            '<div class="cc-sigue ' + (enPunto ? "" : "cc-sigue-aviso") + '">' +
+            '<span class="cc-sigue-lbl">Sigue</span>' +
+            '<span class="cc-sigue-bus">' + esc(p.interno) + "</span>" +
+            '<span class="cc-sigue-info">' + chipSitio(p.sitio, p.pos) +
+            '<span class="cc-sigue-espera">llegó ' + esc(hora(p.llego)) + " · lleva " + esc(textoMin(minutos(p.llego))) + "</span></span>" +
+            (despues ? '<span class="cc-sigue-despues">Después: ' + despues + "</span>" : "") +
+            "</div>" + extra;
+    }
+
+    function pintarLista(r) {
+        const el = document.getElementById("ccLista");
+        if (!el) return;
+        if (!filasOk) { el.innerHTML = '<div class="loading">Cargando…</div>'; return; }
+        let h = "";
+        if (!r.lista.length) {
+            h += '<div class="cc-vacio">Nadie esperando.</div>';
+        } else {
+            h += '<table class="cc-tabla"><thead><tr><th>Turno</th><th>Bus</th><th>Llegó</th><th>Espera</th><th>Dónde está</th><th></th></tr></thead><tbody>';
+            r.lista.forEach(function (b) {
+                h += '<tr data-bus="' + esc(b.interno) + '">' +
+                    '<td class="cc-turno">' + esc(b.turno) + "</td>" +
+                    '<td class="cc-bus">' + esc(b.interno) + (b.aMano ? ' <span class="cc-amano">a mano</span>' : "") + "</td>" +
+                    "<td>" + esc(hora(b.llego)) + "</td>" +
+                    '<td class="cc-espera">' + esc(textoMin(minutos(b.llego))) + "</td>" +
+                    "<td>" + chipSitio(b.sitio, b.pos) + "</td>" +
+                    '<td class="cc-acc"><button type="button" class="cc-btn-sacar" data-sacar="' + esc(b.interno) +
+                    '" title="Sacar de la lista">Sacar</button></td></tr>';
+            });
+            h += "</tbody></table>";
+        }
+        const notas = [];
+        if (r.dePaso.length) {
+            notas.push("De paso hacia Nutibara (no cuentan en esta lista): " +
+                r.dePaso.map(function (b) { return "<b>" + esc(b.interno) + "</b>"; }).join(", ") + ".");
+        }
+        if (r.viejos.length) {
+            notas.push("No se muestra" + (r.viejos.length > 1 ? "n " : " ") +
+                r.viejos.map(function (b) { return "<b>" + esc(b.interno) + "</b> (en la lista desde las " + esc(hora(b.llego)) + ")"; }).join(", ") +
+                ": lleva más de " + FANTASMA_H + " horas en la lista sin GPS (fila vieja del programa).");
+        }
+        if (notas.length) h += '<div class="cc-notas">' + notas.map(function (n) { return "<p>" + n + "</p>"; }).join("") + "</div>";
+        el.innerHTML = h;
+    }
+
+    function pintarVienen(v) {
+        const el = document.getElementById("ccVienen");
+        if (!el) return;
+        if (!despachosOk) { el.innerHTML = '<div class="loading">Cargando…</div>'; return; }
+        if (!v.length) { el.innerHTML = '<div class="cc-vacio">Nadie viene bajando ahora.</div>'; return; }
+        el.innerHTML = '<ul class="cc-items">' + v.map(function (x) {
+            const donde = x.pos ? (x.falta < LEJOS_M ? "ya está llegando" : "le faltan " + distTxt(x.falta)) : "sin GPS";
+            return '<li><span class="cc-item-bus">' + esc(x.interno) + '</span><span class="cc-item-txt">salió del aeropuerto ' +
+                esc(hora(x.salio)) + " con " + esc(x.it) + " · hace " + esc(textoMin(minutos(x.salio))) +
+                '</span><span class="cc-item-extra">' + esc(donde) + "</span></li>";
+        }).join("") + "</ul>";
+    }
+
+    function pintarSalieron(s) {
+        const el = document.getElementById("ccSalieron");
+        if (!el) return;
+        if (!despachosOk) { el.innerHTML = '<div class="loading">Cargando…</div>'; return; }
+        if (!s.length) { el.innerHTML = '<div class="cc-vacio">Nadie ha salido en las últimas ' + SALIERON_H + " horas.</div>"; return; }
+        el.innerHTML = '<ul class="cc-items">' + s.map(function (x) {
+            let ev = '<span class="cc-ev cc-ev-nd" title="Esta pantalla no estaba abierta cuando salió">sin dato del puesto (la pantalla no estaba abierta)</span>';
+            if (x.ev) {
+                if (x.ev.res === "orden") ev = '<span class="cc-ev cc-ev-ok">✓ en orden · iba ' + esc(x.ev.turno) + ".º</span>";
+                else if (x.ev.res === "salto") {
+                    ev = '<span class="cc-ev cc-ev-mal">✗ iba ' + esc(x.ev.turno) + ".º · esperaban en el punto: " +
+                        x.ev.saltados.map(function (y) { return esc(y.bus) + " (" + esc(SITIO[y.sitio].txt.toLowerCase().replace("en la ", "")) + ")"; }).join(", ") + "</span>";
+                } else {
+                    ev = '<span class="cc-ev cc-ev-med">≈ iba ' + esc(x.ev.turno) + ".º · el de adelante no estaba en una bahía (" +
+                        x.ev.fuera.map(function (y) { return esc(y.bus); }).join(", ") + ")</span>";
+                }
+            }
+            return '<li><span class="cc-item-bus">' + esc(x.interno) + '</span><span class="cc-item-txt">' + esc(hora(x.t)) +
+                " · salió con " + esc(x.it) + " por " + esc(SALE_POR[x.it]) + "</span>" + ev + "</li>";
+        }).join("") + "</ul>";
+    }
+
+    function pintarCuentas(n, vienen, sal) {
+        const el = document.getElementById("ccCuentas");
+        if (!el) return;
+        const ok = sal.filter(function (x) { return x.ev && x.ev.res === "orden"; }).length;
+        const mal = sal.filter(function (x) { return x.ev && x.ev.res === "salto"; }).length;
+        el.innerHTML =
+            '<span class="cc-cuenta"><b>' + n + "</b> en la lista</span>" +
+            '<span class="cc-cuenta"><b>' + (despachosOk ? vienen : "…") + "</b> vienen bajando</span>" +
+            '<span class="cc-cuenta"><b>' + (despachosOk ? sal.length : "…") + "</b> salieron (" + SALIERON_H + " h)</span>" +
+            (ok || mal ? '<span class="cc-cuenta"><span class="cc-ok">✓ ' + ok + '</span> · <span class="cc-mal">✗ ' + mal + "</span></span>" : "");
+    }
+
+    // ---------------------------------------------------------------- mapa: cada bus en su punto exacto del GPS
+    function crearMapa() {
+        const el = document.getElementById("ccMapa");
+        if (!el || typeof L === "undefined" || mapa) return;
+        mapa = L.map(el, { zoomControl: true, attributionControl: false }).setView([6.2368, -75.5702], 16);
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(mapa);
+        L.polygon(BAHIA_CC, { color: "#059669", weight: 2, fillOpacity: 0.12 }).addTo(mapa)
+            .bindTooltip("Bahía del CC (sale el 4504)", { direction: "top" });
+        L.polygon(BAHIA_ALM, { color: "#4f46e5", weight: 2, fillOpacity: 0.12 }).addTo(mapa)
+            .bindTooltip("Bahía de Almacentro (sale el 4505)", { direction: "top" });
+        L.circleMarker(GLORIETA, { radius: 5, color: "#475467", weight: 2, fillOpacity: 0.6 }).addTo(mapa)
+            .bindTooltip("Glorieta de San Diego (aquí llegan)", { direction: "top" });
+        L.circleMarker(EXPOSICIONES, { radius: 5, color: "#d97706", weight: 2, fillOpacity: 0.6 }).addTo(mapa)
+            .bindTooltip("Dejan pasajeros", { direction: "top" });
+        capaBuses = L.layerGroup().addTo(mapa);
+    }
+
+    function pintarMapa(lista, vienen) {
+        if (!mapa || !capaBuses) return;
+        capaBuses.clearLayers();
+        lista.forEach(function (b) {
+            if (!b.pos) return;
+            const primero = b.turno === 1;
+            L.circleMarker([b.pos.lat, b.pos.lon], {
+                radius: primero ? 9 : 7, color: "#fff", weight: 2, fillOpacity: 1,
+                fillColor: primero ? "#059669" : "#4f46e5",
+            }).addTo(capaBuses).bindTooltip(b.turno + ".º " + b.interno, { permanent: true, direction: "right", offset: [8, 0], className: "cc-tip" });
+        });
+        vienen.forEach(function (x) {
+            if (!x.pos || x.falta > 2500) return;
+            L.circleMarker([x.pos.lat, x.pos.lon], { radius: 6, color: "#fff", weight: 2, fillOpacity: 1, fillColor: "#98a2b3" })
+                .addTo(capaBuses).bindTooltip(x.interno + " (viene)", { permanent: true, direction: "right", offset: [8, 0], className: "cc-tip cc-tip-viene" });
+        });
+    }
+
+    // ---------------------------------------------------------------- sacar y añadir (SQL v23, punto Almacentro)
+    function opciones(lista) {
+        return '<option value="">Escoja…</option>' + lista.map(function (m) { return '<option value="' + m[0] + '">' + esc(m[1]) + "</option>"; }).join("");
+    }
+
+    function ventana(html) {
+        let v = document.getElementById("ccVentana");
+        if (!v) {
+            v = document.createElement("div");
+            v.id = "ccVentana";
+            v.className = "cc-ventana";
+            v.setAttribute("role", "dialog");
+            v.setAttribute("aria-modal", "true");
+            document.body.appendChild(v);
+            v.addEventListener("click", function (ev) { if (ev.target === v) cerrarVentana(); });
+        }
+        v.innerHTML = '<div class="cc-ventana-caja">' + html + "</div>";
+        v.hidden = false;
+        const f = v.querySelector("select, input, textarea");
+        if (f) setTimeout(function () { f.focus(); }, 30);
+        return v;
+    }
+
+    function cerrarVentana() {
+        const v = document.getElementById("ccVentana");
+        if (v) { v.hidden = true; v.innerHTML = ""; }
+    }
+
+    function errorVentana(msg) {
+        const e = document.getElementById("ccVentanaError");
+        if (e) { e.textContent = msg; e.hidden = !msg; }
+    }
+
+    function abrirSacar(interno) {
+        const v = ventana(
+            "<h3>Sacar el " + esc(interno) + " de la lista del centro comercial</h3>" +
+            '<p class="cc-ventana-ayuda">Sale de la lista para todos (también en el portal del conductor). Si vuelve a llegar, entra de último.</p>' +
+            '<label>Motivo<select id="ccMotivo">' + opciones(MOTIVOS_SACAR) + "</select></label>" +
+            '<label>Escriba por qué (el conductor lo va a ver)<textarea id="ccNota" maxlength="300" rows="2"></textarea></label>' +
+            '<div id="ccVentanaError" class="cc-ventana-error" hidden></div>' +
+            '<div class="cc-ventana-botones"><button type="button" class="btn" data-cerrar>Cancelar</button>' +
+            '<button type="button" class="btn btn-primary" id="ccConfirmar">Sacar el ' + esc(interno) + "</button></div>");
+        v.querySelector("[data-cerrar]").onclick = cerrarVentana;
+        v.querySelector("#ccConfirmar").onclick = async function () {
+            const motivo = v.querySelector("#ccMotivo").value, nota = v.querySelector("#ccNota").value.trim();
+            if (!motivo) return errorVentana("Escoja el motivo.");
+            if (nota.length < 3) return errorVentana("Escriba por qué lo saca (el conductor lo va a ver).");
+            this.disabled = true;
+            const { error } = await app().client.rpc("fila_sacar", { p_interno: interno, p_punto: PUNTO, p_motivo: motivo, p_nota: nota });
+            if (error) { this.disabled = false; return errorVentana(error.message || "No se pudo sacar."); }
+            cerrarVentana();
+            app().toast("success", "El " + interno + " salió de la lista del centro comercial.");
+            cargarLista();
+        };
+    }
+
+    function abrirAnadir() {
+        const v = ventana(
+            "<h3>Añadir un bus a la lista del centro comercial</h3>" +
+            '<p class="cc-ventana-ayuda">Si el bus ya está en la lista, se cambia de puesto. Entra en menos de un minuto.</p>' +
+            '<label>Número del bus<input id="ccBus" inputmode="numeric" maxlength="6" autocomplete="off"></label>' +
+            '<label>Dónde lo pone<select id="ccDonde"><option value="primero">De primero (prelación)</option>' +
+            '<option value="ultimo">De último (llega ahora)</option></select></label>' +
+            '<label>Motivo<select id="ccMotivo">' + opciones(MOTIVOS_ANADIR) + "</select></label>" +
+            '<label>Escriba por qué (el conductor lo va a ver)<textarea id="ccNota" maxlength="300" rows="2"></textarea></label>' +
+            '<div id="ccVentanaError" class="cc-ventana-error" hidden></div>' +
+            '<div class="cc-ventana-botones"><button type="button" class="btn" data-cerrar>Cancelar</button>' +
+            '<button type="button" class="btn btn-primary" id="ccConfirmar">Añadir</button></div>');
+        v.querySelector("[data-cerrar]").onclick = cerrarVentana;
+        v.querySelector("#ccConfirmar").onclick = async function () {
+            const interno = bus(v.querySelector("#ccBus").value);
+            const motivo = v.querySelector("#ccMotivo").value, nota = v.querySelector("#ccNota").value.trim();
+            if (!/^[0-9A-Za-z]{1,6}$/.test(interno)) return errorVentana("Escriba el número del bus.");
+            if (!motivo) return errorVentana("Escoja el motivo.");
+            if (nota.length < 3) return errorVentana("Escriba por qué lo añade (el conductor lo va a ver).");
+            let llego = Date.now();
+            if (v.querySelector("#ccDonde").value === "primero") {
+                const l = armarLista().lista.filter(function (b) { return b.interno !== interno && b.llego; });
+                if (l.length) llego = Math.min(llego, l[0].llego - 1000);
+            }
+            this.disabled = true;
+            const { error } = await app().client.rpc("fila_anadir", {
+                p_interno: interno, p_punto: PUNTO, p_itinerario_id: null, p_llego_en: new Date(llego).toISOString(),
+                p_motivo: motivo, p_nota: nota,
+            });
+            if (error) { this.disabled = false; return errorVentana(error.message || "No se pudo añadir."); }
+            cerrarVentana();
+            app().toast("success", "Listo: el " + interno + " entra a la lista en menos de un minuto.");
+            cargarLista();
+        };
+    }
+
+    // ---------------------------------------------------------------- lo que llama main.js
+    function mostrar() {
+        const primera = !activo;
+        activo = true;
+        crearMapa();
+        if (mapa) setTimeout(function () { mapa.invalidateSize(); }, 60);
+        if (primera) cargarSalidas();
+        pintar();
+        cargarLista();
+        cargarDespachos();
+        if (!timerDesp) {
+            timerDesp = setInterval(function () {
+                const a = app();
+                if (!activo || !navigator.onLine || document.visibilityState !== "visible") return;
+                if (a && a.pestana() === "cc") cargarDespachos();
+                pintar();
+            }, ACTIVO_CADA_MS);
+        }
+    }
+
+    function filasCambiaron() {
+        if (!activo) return;
+        clearTimeout(timerLista);
+        timerLista = setTimeout(cargarLista, 400);
+    }
+
+    function posicionesCambiaron() {
+        if (activo) pintar();
+    }
+
+    document.addEventListener("click", function (ev) {
+        const s = ev.target.closest && ev.target.closest("[data-sacar]");
+        if (s) { abrirSacar(s.getAttribute("data-sacar")); return; }
+        if (ev.target.closest && ev.target.closest("#ccAnadir")) abrirAnadir();
+    });
+    document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") cerrarVentana();
+    });
+
+    window.CentroComercial = { mostrar: mostrar, filasCambiaron: filasCambiaron, posicionesCambiaron: posicionesCambiaron };
+})();

@@ -39,6 +39,7 @@
 <link rel="stylesheet" href="css/vuelos-pasajeros.css">
 <link rel="stylesheet" href="css/conductor-biometrico.css">
 <link rel="stylesheet" href="css/cambios-lista.css">
+<link rel="stylesheet" href="css/centro-comercial.css">
 
     <!-- CSS crítico inline: pinta el splash mientras el resto del CSS llega -->
     <style>
@@ -127,6 +128,14 @@
             </svg>
             <span>Listas</span>
             <span id="tabListasBadge" class="tab-badge">0</span>
+        </button>
+        <!-- v1.37.0 (prueba): la lista del centro comercial (CC San Diego). Para quitarla: este botón, su sección y js/css centro-comercial. -->
+        <button class="tab" data-tab="cc" role="tab" aria-selected="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="M4 21V9l8-5 8 5v12h-5v-6H9v6H4z" fill="currentColor"/>
+            </svg>
+            <span>Centro comercial</span>
+            <span id="tabCcBadge" class="tab-badge">0</span>
         </button>
         <button class="tab" data-tab="realizados" role="tab" aria-selected="false">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -320,6 +329,48 @@
                 <div class="loading">Cargando llegadas...</div>
             </div>
         </section>
+        <section id="paneCc" class="pane" role="tabpanel">
+            <div class="cc-cabeza">
+                <div>
+                    <h2 class="cc-titulo">Centro comercial San Diego</h2>
+                    <p class="cc-subtitulo">Los que bajan del aeropuerto con el 4507 entran apenas llegan a la glorieta de San Diego, en orden de llegada. Salen cuando los despachan (4504 por la bahía del CC o 4505 por la de Almacentro) o si pasan 30 min lejos.</p>
+                </div>
+                <div class="cc-cabeza-der">
+                    <span id="ccActualizado" class="cc-actualizado"></span>
+                    <button type="button" id="ccAnadir" class="btn btn-primary">Añadir bus</button>
+                </div>
+            </div>
+            <div id="ccSigue"></div>
+            <div id="ccCuentas" class="cc-cuentas"></div>
+            <div class="cc-grid">
+                <div class="cc-col">
+                    <section class="cc-card">
+                        <h3>Lista del centro comercial</h3>
+                        <div id="ccLista" class="cc-tabla-box"></div>
+                    </section>
+                    <section class="cc-card">
+                        <h3>Salieron <small>(últimas 3 horas)</small></h3>
+                        <div id="ccSalieron"></div>
+                    </section>
+                </div>
+                <div class="cc-col">
+                    <section class="cc-card">
+                        <h3>Mapa <small>(cada bus en su punto del GPS)</small></h3>
+                        <div id="ccMapa"></div>
+                        <div class="cc-leyenda">
+                            <span><span class="cc-punto" style="background:#059669"></span>sigue</span>
+                            <span><span class="cc-punto" style="background:#4f46e5"></span>en la lista</span>
+                            <span><span class="cc-punto" style="background:#98a2b3"></span>viene bajando</span>
+                            <span>verde: bahía del CC · azul: bahía de Almacentro</span>
+                        </div>
+                    </section>
+                    <section class="cc-card">
+                        <h3>Vienen bajando <small>(despachados del aeropuerto con 4507)</small></h3>
+                        <div id="ccVienen"></div>
+                    </section>
+                </div>
+            </div>
+        </section>
     </main>
 
     <footer class="foot">
@@ -470,5 +521,6 @@
     <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script defer src="js/config.js"></script>
     <script defer src="js/main.js"></script>
+    <script defer src="js/centro-comercial.js"></script>
 </body>
 </html>
