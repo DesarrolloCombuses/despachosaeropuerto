@@ -30,6 +30,7 @@
     const PASAJEROS_M = 180;
     const GPS_VIEJO_MIN = 15;
     const FANTASMA_H = 4;              // en la lista más de 4 h y sin GPS: fila vieja que se quedó pegada
+    const JUNTOS_MS = 2 * 60000;       // 14-dic 22:49 (721 y 728 en el mismo segundo): despachados a la vez, no hubo salto
     const ANTES_MIN = 3;               // el de adelante tiene que haber llegado al menos 3 min antes para contar
     const VIENEN_MAX_MIN = 150;        // un despacho de bajada de hace más de esto ya no "viene"
     const SALIERON_H = 3;
@@ -328,16 +329,30 @@
         const yo = foto.buses.find(function (x) { return x.interno === b; });
         const adelante = foto.buses.filter(function (x) { return x.turno < yo.turno; });
         const reales = adelante.filter(function (x) { return x.llego && yo.llego && yo.llego - x.llego >= ANTES_MIN * 60000; });
-        const enPunto = reales.filter(function (x) { return x.sitio === "cc" || x.sitio === "alm"; });
+        const enBahias = reales.filter(function (x) { return x.sitio === "cc" || x.sitio === "alm"; });
+        // el de adelante que también salió casi al mismo tiempo no se quedó esperando: salieron juntos
+        const juntos = enBahias.filter(function (x) { return salioCerca(x.interno, t); });
+        const enPunto = enBahias.filter(function (x) { return juntos.indexOf(x) < 0; });
         const r = {
             turno: yo.turno, de: foto.buses.length,
-            res: enPunto.length ? "salto" : (reales.length ? "explicado" : "orden"),
+            res: enPunto.length ? "salto" : (reales.length - juntos.length ? "explicado" : "orden"),
             saltados: enPunto.map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
-            fuera: reales.filter(function (x) { return enPunto.indexOf(x) < 0; }).map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
+            fuera: reales.filter(function (x) { return enBahias.indexOf(x) < 0; }).map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
+            juntos: juntos.map(function (x) { return x.interno; }),
         };
-        salidas[k] = r;
-        guardarSalidas();
+        // un salto se deja fijo pasados 2 min: si el de adelante sale enseguida, se vuelve a mirar y queda "juntos"
+        if (r.res !== "salto" || Date.now() - t > JUNTOS_MS) {
+            salidas[k] = r;
+            guardarSalidas();
+        }
         return r;
+    }
+
+    function salioCerca(interno, t) {
+        return despachos.some(function (d) {
+            const td = ms(d.created_at);
+            return bus(d.interno) === interno && td && Math.abs(td - t) <= JUNTOS_MS;
+        });
     }
 
     // ---------------------------------------------------------------- despachar hacia el aeropuerto (4504 / 4505)
@@ -638,7 +653,8 @@
         el.innerHTML = '<ul class="cc-items">' + s.map(function (x) {
             let ev = '<span class="cc-ev cc-ev-nd" title="Esta pantalla no estaba abierta cuando salió">sin dato del puesto (la pantalla no estaba abierta)</span>';
             if (x.ev) {
-                if (x.ev.res === "orden") ev = '<span class="cc-ev cc-ev-ok">✓ en orden · iba ' + esc(x.ev.turno) + ".º</span>";
+                const con = x.ev.juntos && x.ev.juntos.length ? " · salió junto con el " + x.ev.juntos.join(", ") : "";
+                if (x.ev.res === "orden") ev = '<span class="cc-ev cc-ev-ok">✓ en orden · iba ' + esc(x.ev.turno) + ".º" + esc(con) + "</span>";
                 else if (x.ev.res === "salto") {
                     ev = '<span class="cc-ev cc-ev-mal">✗ iba ' + esc(x.ev.turno) + ".º · esperaban en el punto: " +
                         x.ev.saltados.map(function (y) { return esc(y.bus) + " (" + esc(SITIO[y.sitio].txt.toLowerCase().replace("en la ", "")) + ")"; }).join(", ") + "</span>";
