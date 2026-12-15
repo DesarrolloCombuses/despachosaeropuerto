@@ -34,6 +34,10 @@
     const VIENEN_MAX_MIN = 150;        // un despacho de bajada de hace más de esto ya no "viene"
     const SALIERON_H = 3;
     const ACTIVO_CADA_MS = 20000;      // con la pestaña abierta: despachos cada 20 s (la lista llega en vivo)
+    // 14-dic: el turno NO se pierde solo. Si un bus de la lista lleva este tiempo fuera de las dos bahías,
+    // la pantalla le PREGUNTA al despachador si lo desenturna (él decide).
+    const PREGUNTAR_MIN = 20;
+    const OTRA_VEZ_MIN = 15;           // si dice que no (o cierra la ventana), vuelve a preguntar a los 15 min si sigue fuera
     const NOMBRE_A_ID = {
         aeropuertotunelccsandiego: "4507", aeropuertosandiegotunel: "3385", ccsandiegotunelaeropuerto: "4504",
         almacentrotunelaeropuerto: "4505", aeropuertotunelexposicionesnutibara: "4503", aeropuertoexposiciones: "4413",
@@ -81,6 +85,8 @@
     let otraVezLista = false;
     let timerLista = null;
     let timerDesp = null;
+    let fuera = {};              // bus|llegada -> desde cuándo está fuera de las bahías (en este navegador, por día)
+    let posponer = {};           // bus|llegada -> no volver a preguntar antes de esta hora
 
     function app() { return window.AeroApp || null; }
 
@@ -218,6 +224,74 @@
 
     function claveDesp(d) { return bus(d.interno) + "|" + d.created_at; }
 
+    // ---------------------------------------------------------------- fuera de las bahías: preguntar si lo desenturna
+    function claveBus(b) { return b.interno + "|" + Math.round((b.llego || 0) / 1000); }
+
+    function cargarFuera() {
+        try {
+            const s = JSON.parse(localStorage.getItem("cc_fuera") || "{}");
+            const hoy = s && s.dia === diaOficial();
+            fuera = hoy ? s.fuera || {} : {};
+            posponer = hoy ? s.posponer || {} : {};
+        } catch (_) { fuera = {}; posponer = {}; }
+    }
+
+    function guardarFuera() {
+        try { localStorage.setItem("cc_fuera", JSON.stringify({ dia: diaOficial(), fuera: fuera, posponer: posponer })); } catch (_) { /* sin espacio */ }
+    }
+
+    function revisarFuera(lista) {
+        const ahora = Date.now(), vivos = {};
+        lista.forEach(function (b) {
+            const k = claveBus(b);
+            vivos[k] = true;
+            const fresco = b.pos && b.pos.t && ahora - b.pos.t < GPS_VIEJO_MIN * 60000;
+            if (b.sitio.k === "cc" || b.sitio.k === "alm") { delete fuera[k]; delete posponer[k]; }
+            else if (fresco && b.sitio.k !== "sin" && !fuera[k]) fuera[k] = ahora;
+            b.fueraMin = fuera[k] ? Math.floor((ahora - fuera[k]) / 60000) : null;
+        });
+        Object.keys(fuera).forEach(function (k) { if (!vivos[k]) delete fuera[k]; });
+        Object.keys(posponer).forEach(function (k) { if (!vivos[k]) delete posponer[k]; });
+        guardarFuera();
+    }
+
+    function textoDonde(b) {
+        if (b.sitio.k === "pas") return "dejando pasajeros en Exposiciones";
+        if (b.sitio.k === "lejos") return "lejos, a " + distTxt(b.sitio.m) + " de la glorieta";
+        if (b.sitio.k === "cerca") return "en la vía, a " + distTxt(b.sitio.m) + " de la glorieta";
+        return "sin GPS reciente";
+    }
+
+    function preguntarSiToca(lista) {
+        const a = app();
+        if (!activo || !filasOk || !a || a.pestana() !== "cc" || document.visibilityState !== "visible") return;
+        const v = document.getElementById("ccVentana");
+        if (v && !v.hidden) return;                     // ya hay una ventana abierta: no se le pone otra encima
+        const ahora = Date.now();
+        const b = lista.find(function (x) {
+            return x.fueraMin != null && x.fueraMin >= PREGUNTAR_MIN && !(posponer[claveBus(x)] > ahora);
+        });
+        if (b) abrirPregunta(b);
+    }
+
+    function abrirPregunta(b) {
+        const k = claveBus(b), donde = textoDonde(b), lleva = textoMin(b.fueraMin);
+        posponer[k] = Date.now() + OTRA_VEZ_MIN * 60000;    // pase lo que pase, no vuelve a salir enseguida
+        guardarFuera();
+        const v = ventana(
+            '<h3 class="cc-pregunta-tit">¿Desea desenturnar el ' + esc(b.interno) + "?</h3>" +
+            '<p class="cc-pregunta-txt">Va <b>' + esc(b.turno) + ".º</b> en la lista del centro comercial y lleva <b>" + esc(lleva) +
+            "</b> fuera de las bahías (" + esc(donde) + ").</p>" +
+            '<p class="cc-ventana-ayuda">La pantalla no lo saca sola: usted decide. Si lo deja, vuelve a preguntar en ' + OTRA_VEZ_MIN +
+            " min si sigue fuera.</p>" +
+            '<div class="cc-ventana-botones"><button type="button" class="btn" data-no>No, dejarlo en la lista</button>' +
+            '<button type="button" class="btn btn-primary" data-si>Sí, desenturnarlo</button></div>');
+        v.querySelector("[data-no]").onclick = cerrarVentana;
+        v.querySelector("[data-si]").onclick = function () {
+            abrirSacar(b.interno, "no_esta", "Lleva " + lleva + " fuera de las bahías (" + donde + ").");
+        };
+    }
+
     function evaluar(d) {
         const k = claveDesp(d);
         if (salidas[k]) return salidas[k];
@@ -325,6 +399,7 @@
         const pane = document.getElementById("paneCc");
         const r = armarLista();
         if (filasOk) guardarFoto(r.lista);
+        if (filasOk) revisarFuera(r.lista);
         const badge = document.getElementById("tabCcBadge");
         if (badge && filasOk) badge.textContent = String(r.lista.length);
         if (!pane || !activo) return;
@@ -340,6 +415,7 @@
         pintarMapa(r.lista, vienen);
         const act = document.getElementById("ccActualizado");
         if (act) act.textContent = "Actualizado " + hora(Date.now());
+        preguntarSiToca(r.lista);
     }
 
     function pintarSigue(lista) {
@@ -361,7 +437,9 @@
             '<span class="cc-sigue-lbl">Sigue</span>' +
             '<span class="cc-sigue-bus">' + esc(p.interno) + "</span>" +
             '<span class="cc-sigue-info">' + chipSitio(p.sitio, p.pos) +
-            '<span class="cc-sigue-espera">llegó ' + esc(hora(p.llego)) + " · lleva " + esc(textoMin(minutos(p.llego))) + "</span></span>" +
+            '<span class="cc-sigue-espera">llegó ' + esc(hora(p.llego)) + " · lleva " + esc(textoMin(minutos(p.llego))) + "</span>" +
+            (p.fueraMin >= PREGUNTAR_MIN ? '<span class="cc-fuera-min">' + esc(textoMin(p.fueraMin)) + " fuera de las bahías</span>" : "") +
+            "</span>" +
             (despues ? '<span class="cc-sigue-despues">Después: ' + despues + "</span>" : "") +
             "</div>" + extra;
     }
@@ -381,7 +459,9 @@
                     '<td class="cc-bus">' + esc(b.interno) + (b.aMano ? ' <span class="cc-amano">a mano</span>' : "") + "</td>" +
                     "<td>" + esc(hora(b.llego)) + "</td>" +
                     '<td class="cc-espera">' + esc(textoMin(minutos(b.llego))) + "</td>" +
-                    "<td>" + chipSitio(b.sitio, b.pos) + "</td>" +
+                    "<td>" + chipSitio(b.sitio, b.pos) +
+                    (b.fueraMin >= PREGUNTAR_MIN ? '<span class="cc-fuera-min">' + esc(textoMin(b.fueraMin)) + " fuera de las bahías</span>" : "") +
+                    "</td>" +
                     '<td class="cc-acc"><button type="button" class="cc-btn-sacar" data-sacar="' + esc(b.interno) +
                     '" title="Sacar de la lista">Sacar</button></td></tr>';
             });
@@ -516,7 +596,7 @@
         if (e) { e.textContent = msg; e.hidden = !msg; }
     }
 
-    function abrirSacar(interno) {
+    function abrirSacar(interno, motivoSugerido, notaSugerida) {
         const v = ventana(
             "<h3>Sacar el " + esc(interno) + " de la lista del centro comercial</h3>" +
             '<p class="cc-ventana-ayuda">Sale de la lista para todos (también en el portal del conductor). Si vuelve a llegar, entra de último.</p>' +
@@ -525,6 +605,8 @@
             '<div id="ccVentanaError" class="cc-ventana-error" hidden></div>' +
             '<div class="cc-ventana-botones"><button type="button" class="btn" data-cerrar>Cancelar</button>' +
             '<button type="button" class="btn btn-primary" id="ccConfirmar">Sacar el ' + esc(interno) + "</button></div>");
+        if (motivoSugerido) v.querySelector("#ccMotivo").value = motivoSugerido;
+        if (notaSugerida) v.querySelector("#ccNota").value = notaSugerida;
         v.querySelector("[data-cerrar]").onclick = cerrarVentana;
         v.querySelector("#ccConfirmar").onclick = async function () {
             const motivo = v.querySelector("#ccMotivo").value, nota = v.querySelector("#ccNota").value.trim();
@@ -581,7 +663,7 @@
         activo = true;
         crearMapa();
         if (mapa) setTimeout(function () { mapa.invalidateSize(); }, 60);
-        if (primera) cargarSalidas();
+        if (primera) { cargarSalidas(); cargarFuera(); }
         pintar();
         cargarLista();
         cargarDespachos();

@@ -54,6 +54,25 @@
     padding: 12px 16px;
 }
 
+/* 14-dic: lleva rato fuera de las bahías (la pantalla pregunta si lo desenturna) */
+.cc-fuera-min {
+    display: block;
+    margin-top: 3px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--warning-700);
+}
+
+.cc-pregunta-tit {
+    color: var(--warning-700);
+}
+
+.cc-pregunta-txt {
+    margin: 0 0 6px;
+    line-height: 1.45;
+    color: var(--text);
+}
+
 .cc-sigue.cc-sigue-aviso {
     background: var(--warning-50);
     border-color: #fde68a;
