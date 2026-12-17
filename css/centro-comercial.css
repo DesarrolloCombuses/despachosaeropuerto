@@ -42,6 +42,29 @@
     color: var(--text-muted);
 }
 
+/* v1.40.0: "Despacho manual de subida" (al lado de "Añadir bus") y la nota de la ventana del despacho manual */
+.cc-btn-manual {
+    white-space: nowrap;
+}
+
+.cc-cabeza-der .btn[hidden] {
+    display: none;
+}
+
+.manual-de {
+    margin: 0 0 12px;
+    padding: 8px 12px;
+    border-radius: var(--radius, 8px);
+    background: var(--primary-50);
+    color: var(--primary-700);
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.manual-de[hidden] {
+    display: none;
+}
+
 /* ---- quién sigue ---- */
 .cc-sigue {
     display: flex;
@@ -836,6 +859,11 @@
 @media (max-width: 560px) {
     #paneCc {
         padding: 10px 10px 16px;
+    }
+
+    .cc-cabeza-der {
+        flex-wrap: wrap;
+        justify-content: flex-end;
     }
 
     .cc-sigue-bus {

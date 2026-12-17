@@ -29,6 +29,10 @@
    su frecuencia y sus salidas; la lista del programa sigue siendo una sola), los itinerarios por su NOMBRE (no el
    número), la BASE del conductor (la de la programación del día) y cuántas veces SALIÓ HOY cada bus por esa bahía
    (de 12 a 12 de la noche).
+   v1.40.0 (17-dic-2026, noche): "Despacho manual de subida" en las dos pestañas: cualquier bus, con TODOS los
+   itinerarios de subida (los de las bahías, Terminal Norte, Nutibara y los de Variante Palmas / Autopista), con el de
+   la pestaña ya escogido. El bus que está en la lista de espera con conductor se manda a la lista (para respetar el
+   turno; allí también se escoge otro itinerario de subida). Y la ventana del salto dice el puesto EN LA BAHÍA.
 
    No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
    pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
@@ -62,6 +66,8 @@
         almacentrotunelaeropuerto: "4505", aeropuertotunelexposicionesnutibara: "4503", aeropuertoexposiciones: "4413",
         nutibaraexposicionestunelaeropuerto: "4502", aeropuertoautopistaterminalnorte: "4501",
         terminalnorteautopistaaeropuerto: "4500",
+        // v1.40.0: los de subida por Variante Palmas / Autopista (están en la configuración; casi no se usan)
+        nutibaraaeropuertoautopista: "3387", nutibaraaeropuertovariantepalmas: "3394", sandiegoaeropuertovariantepalmas: "3395",
     };
     const BAJAN = { "4507": true, "3385": true };
     const SALE_POR = { "4504": "la bahía del CC", "4505": "la bahía de Almacentro" };
@@ -103,6 +109,8 @@
         "4505": "Almacentro-Tunel-Aeropuerto", "4503": "Aeropuerto-Tunel-Exposiciones-Nutibara", "4413": "Aeropuerto-Exposiciones",
         "4502": "Nutibara-exposiciones-tunel-aeropuerto", "4501": "Aeropuerto-autopista-terminalnorte",
         "4500": "Terminalnorte-autopista-aeropuerto",
+        "3387": "Nutibara-Aeropuerto-Autopista", "3394": "Nutibara-Aeropuerto-Variante Palmas",
+        "3395": "San Diego-Aeropuerto-Variante Palmas",
     };
     const CONTEO_CADA_MS = 60000;           // las salidas de hoy: una vez por minuto con la pestaña abierta
     const MOTIVOS_SALTO = [
@@ -488,17 +496,27 @@
         return String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
     }
 
+    // v1.40.0: de subida = va HACIA el aeropuerto: "Aeropuerto" en el nombre, pero no al principio (los de bajada
+    // empiezan por "Aeropuerto-…")
+    function esSubida(nombre) {
+        return normNombre(nombre).indexOf("aeropuerto") > 0;
+    }
+
     function subidasCc() {
         const a = app();
         const cfg = (a && a.cfg) || {};
         const deConfig = cfg.ITINERARIOS || [];
         const todos = SUBIDAS_CC.slice();
+        function agregar(id, grupo, nombre) {
+            if (!id || BAJAN[id] || DE_PASO[id] || todos.some(function (x) { return x.id === id; })) return;
+            todos.push({ id: id, grupo: grupo || "SUBIDA", nombre: nombre });
+        }
         (cfg.SUBIDA_ITINERARIOS_PERMITIDOS || []).forEach(function (nombre) {
             const c = deConfig.find(function (i) { return normNombre(i.nombre) === normNombre(nombre); });
-            const id = (c && c.id) || itId(null, nombre);
-            if (!id || BAJAN[id] || DE_PASO[id] || todos.some(function (x) { return x.id === id; })) return;
-            todos.push({ id: id, grupo: (c && c.grupo) || "SUBIDA", nombre: nombre });
+            agregar((c && c.id) || itId(null, nombre), c && c.grupo, nombre);
         });
+        // v1.40.0: y TODOS los demás de subida de la configuración (Variante Palmas / Autopista), en su orden
+        deConfig.forEach(function (i) { if (i && i.id && esSubida(i.nombre)) agregar(String(i.id), i.grupo, i.nombre); });
         return todos.map(function (s) {
             const c = deConfig.find(function (i) { return i.id === s.id; });
             const nombre = (c && c.nombre) || s.nombre;
@@ -525,12 +543,17 @@
 
     function textoBahia(k) { return k === "cc" ? "bahía del CC" : k === "alm" ? "bahía de Almacentro" : "fuera de las bahías"; }
 
+    // v1.40.0: el puesto del bus EN SU BAHÍA (el mismo número de la columna Turno de la pestaña), no el de la lista general
+    function puestoEnBahia(x, lista) {
+        return lista.filter(function (y) { return y.sitio.k === x.sitio.k; }).indexOf(x) + 1;
+    }
+
     function puedeDespachar() {
         const a = app();
         return !!(a && a.despachar && !(a.gestor && a.gestor()));
     }
 
-    function despachar(interno) {
+    function despachar(interno, itPedido) {
         if (!puedeDespachar()) return;
         const lista = armarLista().lista;
         const b = lista.find(function (x) { return x.interno === interno; });
@@ -540,12 +563,12 @@
             return;
         }
         const saltados = seSaltaA(b, lista);
-        if (!saltados.length) { abrirDespacho(b, ""); return; }
+        if (!saltados.length) { abrirDespacho(b, "", itPedido); return; }
         const primero = saltados[0];
         const v = ventana(
             '<h3 class="cc-pregunta-tit">Antes del ' + esc(b.interno) + " están esperando en la " + esc(textoBahia(bahiaDeBus(b))) + "</h3>" +
             '<ul class="cc-saltados">' + saltados.map(function (x) {
-                return "<li><b>" + esc(x.interno) + "</b> · " + esc(x.turno) + ".º · " + esc(textoBahia(x.sitio.k)) +
+                return "<li><b>" + esc(x.interno) + "</b> · " + esc(puestoEnBahia(x, lista)) + ".º en la " + esc(textoBahia(x.sitio.k)) +
                     " · llegó " + esc(hora(x.llego)) + " (lleva " + esc(textoMin(minutos(x.llego))) + ")</li>";
             }).join("") + "</ul>" +
             '<p class="cc-ventana-ayuda">Si despacha el ' + esc(b.interno) + " primero, queda como salto de turno. " +
@@ -557,7 +580,7 @@
             '<button type="button" class="btn" data-mejor>Despachar el ' + esc(primero.interno) + "</button>" +
             '<button type="button" class="btn btn-primary" id="ccConfirmar">Sí, despachar el ' + esc(b.interno) + "</button></div>");
         v.querySelector("[data-cerrar]").onclick = cerrarVentana;
-        v.querySelector("[data-mejor]").onclick = function () { despachar(primero.interno); };
+        v.querySelector("[data-mejor]").onclick = function () { despachar(primero.interno, itPedido); };
         v.querySelector("#ccConfirmar").onclick = function () {
             const motivo = v.querySelector("#ccMotivo").value, nota = v.querySelector("#ccNota").value.trim();
             if (!motivo) return errorVentana("Escoja el motivo.");
@@ -565,14 +588,17 @@
             const txt = (MOTIVOS_SALTO.find(function (m) { return m[0] === motivo; }) || ["", ""])[1];
             const obs = "Pasó adelante del " + saltados.map(function (x) { return x.interno; }).join(", ") + " (" +
                 textoBahia(primero.sitio.k) + "). Motivo: " + (motivo === "otro" ? nota : txt + (nota ? ". " + nota : "")) + ".";
-            abrirDespacho(b, obs.slice(0, 240));
+            abrirDespacho(b, obs.slice(0, 240), itPedido);
         };
     }
 
-    function abrirDespacho(b, obs) {
+    function abrirDespacho(b, obs, itPedido) {
         cerrarVentana();
         const k = bahiaDeBus(b);
-        const sale = SALE_CON[k] || "";
+        const itins = subidasCc();
+        // v1.40.0: si lo escogieron en el despacho manual de subida, sale con ese (si es de subida)
+        const pedido = itPedido && itins.some(function (i) { return i.id === String(itPedido); }) ? String(itPedido) : "";
+        const sale = pedido || SALE_CON[k] || "";
         // v1.39.0: la ventana dice con cuál sale (el de su bahía; si no está en ninguna, el de la pestaña) y deja escoger
         // otro, solo de subida. También la base del conductor y cuántas veces salió hoy por esta bahía.
         const c = conductoresBus[b.interno];
@@ -581,9 +607,42 @@
                        n != null ? hoyFrase(n, k) : ""].filter(Boolean).join(" · ");
         app().despachar(
             { interno: b.interno, vehicle_id: String(b.vehicleId || ""), driver_id: String(b.driver || ""), itinerario: "" },
-            { itins: subidasCc(), elegido: sale, obs: obs, datos: datos,
-              porQue: enBahia(b) ? "Está en la " + textoBahia(k) + ": sale con el itinerario de esa bahía."
+            { itins: itins, elegido: sale, obs: obs, datos: datos,
+              porQue: pedido && pedido !== SALE_CON[k]
+                  ? "Lo escogió en el despacho manual de subida (por " + (enBahia(b) ? "su bahía" : "la pestaña") +
+                    " saldría con " + nombreIt(SALE_CON[k]) + ")."
+                  : enBahia(b) ? "Está en la " + textoBahia(k) + ": sale con el itinerario de esa bahía."
                   : "Todavía no está en una bahía: se despacha desde la pestaña " + VISTAS[k].tab + "." });
+    }
+
+    // v1.40.0 (17-dic, noche): "Despacho manual de subida". Cualquier bus (esté o no en la lista), con TODOS los
+    // itinerarios de subida; el de la pestaña va de primero y ya escogido. Usa la ventana del despacho manual de main.js.
+    function abrirManualCc() {
+        const a = app();
+        if (!puedeDespachar() || !a.despachoManual) return;
+        const propio = SALE_CON[vista];
+        const todas = subidasCc();
+        const itins = todas.filter(function (i) { return i.id === propio; })
+            .concat(todas.filter(function (i) { return i.id !== propio; }));
+        a.despachoManual({ itins: itins, elegido: propio, obs: "",
+            nota: "Desde la pestaña " + VISTAS[vista].tab + ": escoja el bus, el conductor y el itinerario. Solo salen los " +
+                  "de subida (hacia el aeropuerto); ya viene puesto " + nombreIt(propio) + ", cámbielo si sale por otro." });
+    }
+
+    // v1.40.0: ¿el bus está en la lista de espera del CC / Almacentro? (para que el despacho manual no se salte el turno)
+    function enListaCc(interno) {
+        if (!filasOk) return null;
+        const n = bus(interno);
+        const lista = armarLista().lista;
+        const b = lista.find(function (x) { return x.interno === n; });
+        if (!b || b.despachado) return null;
+        const d = String(b.driver || "").trim();
+        return {
+            interno: b.interno,
+            donde: (enBahia(b) ? puestoEnBahia(b, lista) + ".º en la " + VISTAS[b.sitio.k].enLa : "todavía no está en una bahía") +
+                (b.llego ? ", llegó a las " + hora(b.llego) : ""),
+            conductor: !!d && d !== "0",
+        };
     }
 
     // main.js avisa cuando el despacho salió bien (de "Asignar" o del despacho manual)
@@ -951,6 +1010,8 @@
         if (t) t.textContent = V.titulo;
         const l = document.getElementById("ccListaTit");
         if (l) l.textContent = "Lista de la " + V.enLa;
+        const m = document.getElementById("ccManual");      // v1.40.0
+        if (m) m.hidden = !(puedeDespachar() && app().despachoManual);
         estiloBahias();
     }
 
@@ -1431,7 +1492,7 @@
         const x = buses.find(function (y) { return y.interno === q; });
         let t = "";
         if (x && x.enLista) t = "El " + x.interno + " ya está en la lista: se cambia al puesto que escoja.";
-        else if (x) t = "El " + x.interno + ": " + (x.sitio.k === "cc" || x.sitio.k === "alm" ? SITIO[x.sitio.k].txt.toLowerCase()
+        else if (x) t = "El " + x.interno + ": " + (x.sitio.k === "cc" || x.sitio.k === "alm" ? "en la " + VISTAS[x.sitio.k].enLa
             : x.sitio.k === "sin" ? "sin GPS reciente" : textoDonde({ sitio: x.sitio })) + ".";
         info.textContent = t;
         info.hidden = !t;
@@ -1532,12 +1593,16 @@
         const d = ev.target.closest && ev.target.closest("[data-despachar]");
         if (d) { despachar(d.getAttribute("data-despachar")); return; }
         if (ev.target.closest && ev.target.closest("#ccPasoMas")) { pasoTodo = !pasoTodo; pintar(); return; }
-        if (ev.target.closest && ev.target.closest("#ccAnadir")) abrirAnadir();
+        if (ev.target.closest && ev.target.closest("#ccAnadir")) { abrirAnadir(); return; }
+        if (ev.target.closest && ev.target.closest("#ccManual")) abrirManualCc();      // v1.40.0
     });
     document.addEventListener("keydown", function (ev) {
         if (ev.key === "Escape") cerrarVentana();
     });
 
     window.CentroComercial = { mostrar: mostrar, filasCambiaron: filasCambiaron, posicionesCambiaron: posicionesCambiaron,
-                               despachado: despachado };
+                               despachado: despachado,
+                               // v1.40.0: para el despacho manual de subida (main.js)
+                               enLista: enListaCc,
+                               despacharBus: function (interno, itPedido) { despachar(bus(interno), itPedido); } };
 })();

@@ -263,6 +263,15 @@
         enlaceWhatsapp: function (cel) { return enlaceWhatsapp(cel); },
         iconoWhatsapp: function () { return ICONO_WA; },
         asegurarConductores: function () { return conductores.length || GESTOR ? Promise.resolve() : cargarConductores(); },
+        // v1.40.0: "Despacho manual de subida" de las pestañas Centro comercial / Almacentro (sus itinerarios de subida)
+        despachoManual: async function (op) {
+            if (GESTOR) return;
+            const tareas = [];
+            if (!vehiculos.length) tareas.push(cargarVehiculos());
+            if (!conductores.length) tareas.push(cargarConductores());
+            if (tareas.length) await Promise.all(tareas);
+            abrirManualModal(op);
+        },
         // v1.39.0: la base del conductor según el correo de la hoja de Sonar (si no está en la programación del día)
         baseDeDrId: function (drId) {
             const c = drId ? conductorPorDrId(drId) : null;
@@ -1718,6 +1727,7 @@
     let assignItinsActuales = null;    // v1.37.0: los itinerarios que mostró la ventana
     let assignOpcionesActuales = null; // v1.37.0: lo que mandó la pestaña Centro comercial (pasa al despacho manual)
     let manualItinsActuales = null;    // v1.37.0: los itinerarios del despacho manual (4504 / 4505 si viene del CC)
+    let manualOpcionesActuales = null; // v1.40.0: el despacho manual abierto desde el centro comercial / Almacentro
     let manualBioSeq = 0;
     let manualBioAuto = "";
     let manualBioInterno = "";
@@ -3918,11 +3928,36 @@
         return "turno " + (grupo.indexOf(row) + 1) + " de " + it;
     }
 
+    // v1.40.0: desde el centro comercial / Almacentro, la lista de espera de allá (la de este archivo es la del aeropuerto)
+    function filaCcDelBus(interno) {
+        if (!manualOpcionesActuales || !interno) return null;
+        const cc = window.CentroComercial;
+        return cc && cc.enLista ? cc.enLista(interno) : null;
+    }
+
     function avisarSiEstaEnLista() {
         const caja = document.getElementById("manualEnLista");
         const enviar = document.getElementById("manualSubmit");
         if (!caja || !enviar) return null;
         const v = buscarVehiculoPorInterno(document.getElementById("manualInterno").value.trim());
+        const cc = v ? filaCcDelBus(v.interno) : null;
+        if (cc) {
+            const b = escapeHtml(cc.interno);
+            if (cc.conductor) {
+                caja.className = "ya-en-lista bloquea";
+                caja.innerHTML = `<strong>El ${b} ya está en la lista de espera</strong> (${escapeHtml(cc.donde)}).<br>` +
+                    "Se despacha desde la lista, para respetar el turno; allí también puede escoger otro itinerario de subida." +
+                    '<button type="button" class="btn btn-primary" id="manualIrLista">Despacharlo desde la lista</button>';
+                if (!enviandoManual) enviar.disabled = true;
+            } else {
+                caja.className = "ya-en-lista deja";
+                caja.innerHTML = `<strong>El ${b} está en la lista de espera</strong> (${escapeHtml(cc.donde)}).<br>` +
+                    "No trae conductor en Sonar, por eso se despacha aquí: escoja quién va manejando.";
+                if (!enviandoManual) enviar.disabled = false;
+            }
+            caja.hidden = false;
+            return null;
+        }
         const row = v ? filaDelBus(v.interno, v.mid) : null;
         if (!row) {
             caja.hidden = true;
@@ -4077,6 +4112,11 @@
         const modal = document.getElementById("manualModal");
         const selItin = document.getElementById("manualItin");
         const deCc = opciones && Array.isArray(opciones.itins) ? opciones : null;   // v1.37.0: viene del centro comercial
+        manualOpcionesActuales = deCc;
+        // v1.40.0: desde el centro comercial / Almacentro el título y una nota lo dicen (solo itinerarios de subida)
+        document.getElementById("manualTitle").textContent = deCc ? "Despacho manual de subida" : "Despacho manual";
+        const nota = document.getElementById("manualDe");
+        if (nota) { nota.textContent = (deCc && deCc.nota) || ""; nota.hidden = !(deCc && deCc.nota); }
 
         // Itinerarios permitidos para despacho manual
         const PERMITIDOS = ["4501", "4503", "4507"];
@@ -4084,7 +4124,9 @@
         manualItinsActuales = itins;
         selItin.innerHTML = '<option value="">Selecciona itinerario...</option>' +
             itins.map(function (i) {
-                return `<option value="${escapeHtml(i.id)}">${escapeHtml(i.nombre)} (${escapeHtml(i.grupo)})</option>`;
+                // v1.40.0: desde el centro comercial, solo el nombre (sin el grupo)
+                return deCc ? `<option value="${escapeHtml(i.id)}">${escapeHtml(i.etiqueta || i.nombre)}</option>`
+                    : `<option value="${escapeHtml(i.id)}">${escapeHtml(i.nombre)} (${escapeHtml(i.grupo)})</option>`;
             }).join("");
 
         document.getElementById("manualInterno").value = "";
@@ -4142,6 +4184,14 @@
         const observaciones = document.getElementById("manualObs").value.trim();
 
         if (!mId) { errorBox.textContent = "Selecciona un interno válido de la lista (MID requerido)."; errorBox.hidden = false; return; }
+        // v1.40.0: desde el centro comercial / Almacentro, el bus de esa lista con conductor se despacha desde la lista
+        const enCc = filaCcDelBus(interno);
+        if (enCc && enCc.conductor) {
+            avisarSiEstaEnLista();
+            errorBox.textContent = "El " + enCc.interno + " ya está en la lista de espera (" + enCc.donde + "): despáchelo desde la lista.";
+            errorBox.hidden = false;
+            return;
+        }
         const enLista = filaDelBus(interno, mId);
         if (enLista && conductorDeFila(enLista)) {
             avisarSiEstaEnLista();
@@ -4162,6 +4212,7 @@
             <div><strong>Itinerario:</strong> ${escapeHtml(itinObj?.nombre || itinerary)}</div>
             ${observaciones ? `<div><strong>Observación:</strong> ${escapeHtml(observaciones)}</div>` : ""}
             ${enLista ? `<div><strong>En la lista:</strong> ${escapeHtml(turnoEnLista(enLista))} (sin conductor en Sonar)</div>` : ""}
+            ${enCc && !enLista ? `<div><strong>En la lista:</strong> ${escapeHtml(enCc.donde)} (sin conductor en Sonar)</div>` : ""}
         `;
         const ok = await mostrarConfirmacion({
             titulo: "Confirmar despacho manual",
@@ -4245,6 +4296,15 @@
             cajaLista.addEventListener("click", function (ev) {
                 if (!ev.target.closest("#manualIrLista")) return;
                 const v = buscarVehiculoPorInterno(document.getElementById("manualInterno").value.trim());
+                // v1.40.0: si es de la lista del centro comercial / Almacentro, se despacha allá (turno y salto), con el
+                // itinerario que ya había escogido aquí
+                const cc = v ? filaCcDelBus(v.interno) : null;
+                if (cc && window.CentroComercial && window.CentroComercial.despacharBus) {
+                    const it = document.getElementById("manualItin").value;
+                    cerrarManualModal();
+                    window.CentroComercial.despacharBus(cc.interno, it);
+                    return;
+                }
                 const row = v ? filaDelBus(v.interno, v.mid) : null;
                 cerrarManualModal();
                 if (row) openAssignModal(row);
