@@ -20,6 +20,9 @@
    4507) estando en la lista. El mismo bus dos veces en la lista (el 757 con su GPS viejo) cuenta una sola vez.
    v1.38.1: el renglón de un GPS que no es de ninguno de los buses y no tiene posición tampoco cuenta (el 757 viejo
    quedaba de 1.º cuando el bus de verdad ya había salido).
+   v1.39.0 (17-dic-2026): la lista separada por bahía (bahía del centro comercial / bahía de Almacentro / todavía no
+   están en una bahía), con un solo turno para las dos; los comentarios de la lista apagados (MOSTRAR_COMENTARIOS);
+   y con qué itinerario sale cada uno, con la opción de escoger otro, solo de subida (hacia el aeropuerto).
 
    No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
    pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
@@ -63,6 +66,15 @@
         { id: "4505", grupo: "SANDIEGO", nombre: "Almacentro-Tunel-Aeropuerto" },
     ];
     const SALE_CON = { cc: "4504", alm: "4505" };       // la bahía donde está dice con qué sale
+    // v1.39.0 (17-dic-2026): la lista va separada por bahía, para que se distinga cuál bus está en el centro comercial
+    // y cuál en Almacentro. El turno es uno solo para las dos: el número es el puesto en la lista.
+    const BAHIAS = [
+        { k: "cc", titulo: "Bahía del centro comercial" },
+        { k: "alm", titulo: "Bahía de Almacentro" },
+    ];
+    // v1.39.0: los comentarios de la lista (de paso hacia Nutibara, renglones viejos del programa, "antes en la lista,
+    // pero fuera de las bahías") quedan apagados: ni se arman ni se ven. Con true vuelven como estaban.
+    const MOSTRAR_COMENTARIOS = false;
     const MOTIVOS_SALTO = [
         ["sin_conductor", "El de adelante no tiene conductor"],
         ["no_sale", "El de adelante no va a salir (fin de turno, descanso)"],
@@ -412,13 +424,34 @@
         return hay;
     }
 
+    // v1.39.0: los itinerarios de SUBIDA (hacia el aeropuerto) para escoger al despachar: primero los dos del centro
+    // comercial (4504 / 4505) y después los demás de subida de la configuración (SUBIDA_ITINERARIOS_PERMITIDOS, los
+    // mismos de la pestaña Subida). Nunca uno de bajada. Si mañana se agrega otro de subida en la configuración, sale aquí.
+    function normNombre(x) {
+        return String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+    }
+
     function subidasCc() {
         const a = app();
-        const deConfig = (a && a.cfg && a.cfg.ITINERARIOS) || [];
-        return SUBIDAS_CC.map(function (s) {
-            const c = deConfig.find(function (i) { return i.id === s.id; });
-            return { id: s.id, grupo: s.grupo, nombre: (c && c.nombre) || s.nombre };
+        const cfg = (a && a.cfg) || {};
+        const deConfig = cfg.ITINERARIOS || [];
+        const todos = SUBIDAS_CC.slice();
+        (cfg.SUBIDA_ITINERARIOS_PERMITIDOS || []).forEach(function (nombre) {
+            const c = deConfig.find(function (i) { return normNombre(i.nombre) === normNombre(nombre); });
+            const id = (c && c.id) || itId(null, nombre);
+            if (!id || BAJAN[id] || DE_PASO[id] || todos.some(function (x) { return x.id === id; })) return;
+            todos.push({ id: id, grupo: (c && c.grupo) || "SUBIDA", nombre: nombre });
         });
+        return todos.map(function (s) {
+            const c = deConfig.find(function (i) { return i.id === s.id; });
+            const nombre = (c && c.nombre) || s.nombre;
+            return { id: s.id, grupo: s.grupo, nombre: nombre, etiqueta: s.id + " · " + nombre };
+        });
+    }
+
+    function nombreIt(id) {
+        const x = subidasCc().find(function (i) { return i.id === id; });
+        return x ? x.nombre : "";
     }
 
     // los que esperan EN las bahías, adelante en la lista y llegaron 3 min antes o más: si sale este, a ellos se los salta
@@ -476,9 +509,12 @@
 
     function abrirDespacho(b, obs) {
         cerrarVentana();
+        const sale = SALE_CON[b.sitio.k] || "";
+        // v1.39.0: la ventana dice con cuál sale (el de su bahía) y deja escoger otro, solo de subida
         app().despachar(
             { interno: b.interno, vehicle_id: String(b.vehicleId || ""), driver_id: String(b.driver || ""), itinerario: "" },
-            { itins: subidasCc(), elegido: SALE_CON[b.sitio.k] || "", obs: obs });
+            { itins: subidasCc(), elegido: sale, obs: obs,
+              porQue: sale ? "Está en la " + textoBahia(b.sitio.k) + ": sale con el itinerario de esa bahía." : "" });
     }
 
     // main.js avisa cuando el despacho salió bien (de "Asignar" o del despacho manual)
@@ -616,7 +652,8 @@
         if (!filasOk) { el.innerHTML = '<div class="cc-sigue-vacio">Cargando la lista…</div>'; return; }
         if (!lista.length) { el.innerHTML = '<div class="cc-sigue-vacio">No hay buses en la lista del centro comercial.</div>'; return; }
         // los que van antes en la lista pero no están en una bahía (no cuentan para el orden mientras no estén)
-        const antes = lista.filter(function (b) { return (!p || b.turno < p.turno) && !enBahia(b) && !b.despachado; });
+        // v1.39.0: comentario apagado (MOSTRAR_COMENTARIOS): ya no se arma
+        const antes = !MOSTRAR_COMENTARIOS ? [] : lista.filter(function (b) { return (!p || b.turno < p.turno) && !enBahia(b) && !b.despachado; });
         const ojo = antes.length ? '<div class="cc-sigue-ojo">Antes en la lista, pero fuera de las bahías: ' + antes.map(function (b) {
             return "<b>" + esc(b.interno) + "</b> (" + esc(b.turno) + ".º, " + esc(textoDonde(b)) +
                 (b.fueraMin != null && b.fueraMin >= 1 ? ", lleva " + esc(textoMin(b.fueraMin)) + " fuera" : "") + ")";
@@ -631,7 +668,7 @@
         const sale = SALE_CON[p.sitio.k];
         const boton = puedeDespachar()
             ? '<button type="button" class="btn btn-primary cc-btn-despachar-grande" data-despachar="' + esc(p.interno) + '">' +
-              "Despachar el " + esc(p.interno) + '<small>sale con ' + esc(sale) + " al aeropuerto</small></button>"
+              "Despachar el " + esc(p.interno) + '<small>sale con ' + esc(sale) + " · " + esc(nombreIt(sale) || "al aeropuerto") + "</small></button>"
             : "";
         el.innerHTML =
             '<div class="cc-sigue">' +
@@ -654,8 +691,33 @@
             h += '<div class="cc-vacio">Nadie esperando.</div>';
         } else {
             const puede = puedeDespachar();
-            h += '<table class="cc-tabla"><thead><tr><th>Turno</th><th>Bus</th><th>Llegó</th><th>Espera</th><th>Dónde está</th><th></th></tr></thead><tbody>';
-            r.lista.forEach(function (b) {
+            // v1.39.0: separados por bahía; las dos bahías se ven siempre (aunque estén vacías) y, aparte, los que
+            // todavía no llegan a una. El turno es uno solo: el número es el puesto en la lista.
+            const grupos = BAHIAS.map(function (g) {
+                return { k: g.k, titulo: g.titulo, it: SALE_CON[g.k], buses: r.lista.filter(function (b) { return b.sitio.k === g.k; }) };
+            });
+            const sinBahia = r.lista.filter(function (b) { return !enBahia(b); });
+            if (sinBahia.length) grupos.push({ k: "fuera", titulo: "Todavía no están en una bahía", it: "", buses: sinBahia });
+            h += '<table class="cc-tabla"><thead><tr><th>Turno</th><th>Bus</th><th>Llegó</th><th>Espera</th><th>Dónde está</th><th></th></tr></thead>';
+            grupos.forEach(function (g) {
+                const n = g.buses.length;
+                h += '<tbody class="cc-grupo-' + g.k + '"><tr class="cc-grupo"><td colspan="6">' +
+                    '<span class="cc-grupo-tit">' + esc(g.titulo) + "</span>" +
+                    '<span class="cc-grupo-n">' + n + (n === 1 ? " bus" : " buses") + "</span>" +
+                    (g.it ? '<span class="cc-grupo-it">salen con <b>' + esc(g.it) + "</b> · " + esc(nombreIt(g.it)) + "</span>" : "") +
+                    "</td></tr>";
+                if (!n) h += '<tr class="cc-grupo-vacio"><td colspan="6">Nadie en esta bahía.</td></tr>';
+                g.buses.forEach(function (b) { h += filaBus(b, sigue, puede); });
+                h += "</tbody>";
+            });
+            h += "</table>";
+        }
+        // v1.39.0 (17-dic): los comentarios de la lista quedan apagados: ni se arman ni se ven
+        if (!MOSTRAR_COMENTARIOS) { el.innerHTML = h; return; }
+        notasLista(r, h, el);
+    }
+
+    function filaBus(b, sigue, puede) {
                 const clase = b.despachado ? "cc-fila-salio" : (enBahia(b) ? "" : "cc-fila-fuera") + (b === sigue ? " cc-fila-sigue" : "");
                 let acc = "";
                 if (b.despachado) {
@@ -668,7 +730,7 @@
                     acc += '<button type="button" class="cc-btn-sacar" data-sacar="' + esc(b.interno) +
                         '" title="Sacar de la lista">Sacar</button>';
                 }
-                h += '<tr data-bus="' + esc(b.interno) + '"' + (clase.trim() ? ' class="' + clase.trim() + '"' : "") + ">" +
+                return '<tr data-bus="' + esc(b.interno) + '"' + (clase.trim() ? ' class="' + clase.trim() + '"' : "") + ">" +
                     '<td class="cc-turno">' + esc(b.turno) + "</td>" +
                     '<td class="cc-bus">' + esc(b.interno) + (b.aMano ? ' <span class="cc-amano">a mano</span>' : "") + "</td>" +
                     "<td>" + esc(hora(b.llego)) + "</td>" +
@@ -678,9 +740,10 @@
                     (b.fueraMin >= PREGUNTAR_MIN ? '<span class="cc-fuera-min">' + esc(textoMin(b.fueraMin)) + " fuera de las bahías</span>" : "") +
                     "</td>" +
                     '<td class="cc-acc">' + acc + "</td></tr>";
-            });
-            h += "</tbody></table>";
-        }
+    }
+
+    // las notas de debajo de la tabla (apagadas desde la v1.39.0: solo corren con MOSTRAR_COMENTARIOS)
+    function notasLista(r, h, el) {
         const notas = [];
         if (r.dePaso.length) {
             notas.push("De paso hacia Nutibara (no cuentan en esta lista): " +

@@ -928,3 +928,104 @@
         font-size: 28px;
     }
 }
+
+/* ============================================================================
+   v1.39.0 (17-dic-2026): la lista separada por bahía y, en la ventana Asignar, con qué itinerario sale
+   ========================================================================== */
+.cc-tabla tr.cc-grupo td {
+    padding: 14px 8px 6px;
+    border-bottom: 2px solid var(--border);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.cc-tabla tbody:first-of-type tr.cc-grupo td {
+    padding-top: 8px;
+}
+
+.cc-grupo-tit {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.cc-grupo-tit::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--gray-400, #98a2b3);
+}
+
+.cc-grupo-cc .cc-grupo-tit { color: #065f46; }
+.cc-grupo-cc .cc-grupo-tit::before { background: #059669; }
+.cc-grupo-alm .cc-grupo-tit { color: var(--primary-700); }
+.cc-grupo-alm .cc-grupo-tit::before { background: var(--primary-600, #4f46e5); }
+
+.cc-grupo-n {
+    margin-left: 8px;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.cc-grupo-it {
+    margin-left: 10px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+/* una raya de color a la izquierda de cada bus: verde en el centro comercial, azul en Almacentro */
+.cc-tabla tbody.cc-grupo-cc tr[data-bus] td:first-child { box-shadow: inset 4px 0 0 #10b981; }
+.cc-tabla tbody.cc-grupo-alm tr[data-bus] td:first-child { box-shadow: inset 4px 0 0 var(--primary-600, #4f46e5); }
+
+.cc-tabla tr.cc-grupo-vacio td {
+    color: var(--text-muted);
+    font-size: 13px;
+    font-style: italic;
+}
+
+.itin-fijo {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--gray-50, #f9fafb);
+}
+
+.itin-fijo[hidden],
+select#assignItin[hidden] {
+    display: none;
+}
+
+.itin-fijo-sale {
+    font-size: 15px;
+    color: var(--text);
+}
+
+.itin-fijo-por {
+    flex-basis: 100%;
+    order: 3;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.itin-fijo-otro {
+    margin-left: auto;
+    font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+    .cc-grupo-it {
+        display: block;
+        margin-left: 0;
+    }
+
+    .itin-fijo-otro {
+        margin-left: 0;
+    }
+}

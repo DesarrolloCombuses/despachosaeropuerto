@@ -1956,18 +1956,47 @@
         select.innerHTML =
             '<option value="">— Seleccionar itinerario —</option>' +
             itins.map(function (i) {
-                return `<option value="${escapeHtml(i.id)}">${escapeHtml(i.nombre)}</option>`;
+                return `<option value="${escapeHtml(i.id)}">${escapeHtml(i.etiqueta || i.nombre)}</option>`;
             }).join("");
         // Preseleccionar si el itinerario actual del bus coincide con alguno conocido
         const match = itins.find(function (i) { return i.nombre === row.itinerario; });
         if (match) select.value = match.id;
         if (assignOpcionesActuales && assignOpcionesActuales.elegido) select.value = assignOpcionesActuales.elegido;
+        pintarItinFijo(select);   // v1.39.0
         document.getElementById("assignObs").value = (assignOpcionesActuales && assignOpcionesActuales.obs) || "";
         document.getElementById("assignError").hidden = true;
         document.getElementById("assignSubmit").dataset.vehicleId = row.vehicle_id || "";
         document.getElementById("assignSubmit").dataset.driverId = drvFila;
         modal.hidden = false;
         conductorDelBusEnAsignar(row, drvFila);   // v1.35.0: el del biométrico, si lo hay
+    }
+
+    // v1.39.0 (17-dic-2026): desde el centro comercial la ventana dice de una vez con qué itinerario sale (el de la
+    // bahía donde está el bus). "Usar otro itinerario de subida" muestra la lista, que trae SOLO los de subida (los
+    // manda la pestaña). Desde las otras pestañas todo sigue igual: la lista de siempre.
+    function pintarItinFijo(select) {
+        const caja = document.getElementById("assignItinFijo");
+        if (!caja) return;
+        const op = assignOpcionesActuales;
+        const elegido = op && op.elegido
+            ? (assignItinsActuales || []).find(function (i) { return i.id === op.elegido; }) : null;
+        if (!elegido) {
+            caja.hidden = true;
+            caja.innerHTML = "";
+            select.hidden = false;
+            return;
+        }
+        caja.innerHTML =
+            '<div class="itin-fijo-sale">Sale con <b>' + escapeHtml(elegido.id) + "</b> · " + escapeHtml(elegido.nombre) + "</div>" +
+            (op.porQue ? '<div class="itin-fijo-por">' + escapeHtml(op.porQue) + "</div>" : "") +
+            '<button type="button" class="btn btn-ghost itin-fijo-otro" id="assignItinOtro">Usar otro itinerario de subida</button>';
+        caja.hidden = false;
+        select.hidden = true;
+        document.getElementById("assignItinOtro").onclick = function () {
+            caja.hidden = true;
+            select.hidden = false;
+            select.focus();
+        };
     }
 
     function closeAssignModal() {

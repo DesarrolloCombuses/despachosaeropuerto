@@ -333,7 +333,8 @@
             <div class="cc-cabeza">
                 <div>
                     <h2 class="cc-titulo">Centro comercial San Diego</h2>
-                    <p class="cc-subtitulo">Los que bajan del aeropuerto con el 4507 entran apenas llegan a la glorieta de San Diego, en orden de llegada. Se despachan desde aquí hacia el aeropuerto: el que está en la bahía del CC sale con 4504 y el de la bahía de Almacentro con 4505. Si uno pasa 20 min fuera de las bahías, la pantalla le pregunta si lo desenturna.</p>
+                    <!-- v1.39.0 (17-dic): comentario oculto por ahora -->
+                    <p class="cc-subtitulo" hidden>Los que bajan del aeropuerto con el 4507 entran apenas llegan a la glorieta de San Diego, en orden de llegada. Se despachan desde aquí hacia el aeropuerto: el que está en la bahía del CC sale con 4504 y el de la bahía de Almacentro con 4505. Si uno pasa 20 min fuera de las bahías, la pantalla le pregunta si lo desenturna.</p>
                 </div>
                 <div class="cc-cabeza-der">
                     <span id="ccActualizado" class="cc-actualizado"></span>
@@ -424,6 +425,8 @@
                 </div>
                 <div class="form-row">
                     <label for="assignItin">Itinerario</label>
+                    <!-- v1.39.0: desde el centro comercial, con qué itinerario sale (ver pintarItinFijo en main.js) -->
+                    <div id="assignItinFijo" class="itin-fijo" hidden></div>
                     <select id="assignItin" required></select>
                 </div>
                 <div class="form-row">
