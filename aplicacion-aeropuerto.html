@@ -40,6 +40,7 @@
 <link rel="stylesheet" href="css/conductor-biometrico.css">
 <link rel="stylesheet" href="css/cambios-lista.css">
 <link rel="stylesheet" href="css/centro-comercial.css">
+<link rel="stylesheet" href="css/nutibara-expo.css">
 
     <!-- CSS crítico inline: pinta el splash mientras el resto del CSS llega -->
     <style>
@@ -144,6 +145,15 @@
             </svg>
             <span>Almacentro</span>
             <span id="tabAlmBadge" class="tab-badge">0</span>
+        </button>
+        <!-- v1.41.0 (17-dic-2026): de Nutibara a Exposiciones. Para quitarla: este botón, su sección y js/css nutibara-expo. -->
+        <button class="tab" data-tab="nuti" role="tab" aria-selected="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm12 12a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" fill="currentColor"/>
+                <path d="M8.5 7.5c4 1 7 2.5 7 5.5 0 1.7-1 2.4-2.6 2.6M15.5 18H9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="0.5 3.5"/>
+            </svg>
+            <span>Nutibara</span>
+            <span id="tabNutiBadge" class="tab-badge">0</span>
         </button>
         <button class="tab" data-tab="realizados" role="tab" aria-selected="false">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -389,6 +399,62 @@
                 </div>
             </div>
         </section>
+
+        <!-- v1.41.0 (17-dic-2026): de Nutibara a Exposiciones (js/nutibara-expo.js). Solo mira: no despacha ni escribe. -->
+        <section id="paneNuti" class="pane" role="tabpanel">
+            <div class="nx-cabeza">
+                <div>
+                    <h2 class="nx-titulo">Nutibara → Exposiciones</h2>
+                    <p class="nx-subtitulo" hidden>Los que llegan a Nutibara, los que ya salieron hacia Exposiciones (subiendo al aeropuerto) y por dónde van, cuál está por llegar y cada cuánto pasan por Exposiciones. Con el GPS de Sonar.</p>
+                </div>
+                <span id="nxActualizado" class="nx-actualizado"></span>
+            </div>
+            <div class="nx-ahora">
+                <div id="nxProximo"></div>
+                <div id="nxUltimo"></div>
+            </div>
+            <div id="nxCuentas" class="nx-cuentas"></div>
+            <p id="nxNota" class="nx-nota" hidden></p>
+            <div class="nx-grid">
+                <div class="nx-col">
+                    <section class="nx-card">
+                        <h3>Van hacia Exposiciones <small>(ya salieron de Nutibara)</small></h3>
+                        <div id="nxVan"></div>
+                    </section>
+                    <section class="nx-card">
+                        <h3>En Nutibara <small>(por orden de llegada)</small></h3>
+                        <div id="nxNuti"></div>
+                    </section>
+                    <section class="nx-card">
+                        <h3>Vienen bajando del aeropuerto</h3>
+                        <div id="nxVienen"></div>
+                    </section>
+                </div>
+                <div class="nx-col">
+                    <section class="nx-card">
+                        <h3>Mapa <small>(cada bus en su punto del GPS)</small></h3>
+                        <div id="nxMapa"></div>
+                        <div class="nx-leyenda">
+                            <span><span class="nx-punto" style="background:#059669"></span>en Nutibara</span>
+                            <span><span class="nx-punto" style="background:#d97706"></span>va hacia Exposiciones</span>
+                            <span><span class="nx-punto" style="background:#2563eb"></span>en Exposiciones</span>
+                            <span><span class="nx-punto" style="background:#98a2b3"></span>viene bajando</span>
+                        </div>
+                    </section>
+                    <section class="nx-card">
+                        <h3>Pasaron por Exposiciones <small>(últimas 3 horas)</small></h3>
+                        <div id="nxPasaron"></div>
+                    </section>
+                    <section class="nx-card">
+                        <div class="nx-card-cabeza">
+                            <h3>Lo que pasó <small id="nxPasoCuando">(última hora)</small></h3>
+                            <button type="button" id="nxPasoMas" class="nx-paso-mas">Ver las 3 horas</button>
+                        </div>
+                        <div id="nxPaso"></div>
+                    </section>
+                </div>
+            </div>
+        </section>
     </main>
 
     <footer class="foot">
@@ -545,5 +611,6 @@
     <script defer src="js/config.js"></script>
     <script defer src="js/main.js"></script>
     <script defer src="js/centro-comercial.js"></script>
+    <script defer src="js/nutibara-expo.js"></script>
 </body>
 </html>

@@ -812,6 +812,7 @@
             }, 50);
         }
         if ((name === "cc" || name === "alm") && window.CentroComercial) window.CentroComercial.mostrar(name);   // v1.37.0 / v1.39.0
+        if (name === "nuti" && window.NutibaraExpo) window.NutibaraExpo.mostrar();   // v1.41.0: de Nutibara a Exposiciones
         if (GESTOR) { refrescarGestor({ tab: true }); return; } // v1.33.0: solo lo de esta pestaña
         // Cargar despachos cuando se entra a esa pestaña (si no se ha cargado todavía)
         if (name === "despachos" && !despachos.length && !despachosLoading) {
@@ -3577,6 +3578,7 @@
             renderMap();
             renderChipsAndTable();
             if (window.CentroComercial) window.CentroComercial.posicionesCambiaron();   // v1.37.0
+            if (window.NutibaraExpo) window.NutibaraExpo.posicionesCambiaron();         // v1.41.0
         } catch (err) {
             console.warn("Error cargando posiciones de flota:", err);
         }

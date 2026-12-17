@@ -1,0 +1,575 @@
+/* ============================================================================
+   Pestaña "Nutibara" (v1.41.0, 17-dic-2026): de Nutibara a Exposiciones
+   Archivo aparte: quitando la línea que lo carga, queda todo como estaba.
+   ========================================================================== */
+
+#paneNuti {
+    overflow-y: auto;
+    padding: 12px 16px 20px;
+    gap: 12px;
+}
+
+.nx-cabeza {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+}
+
+.nx-titulo {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.nx-subtitulo {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    color: var(--text-muted);
+    max-width: 70ch;
+}
+
+.nx-actualizado {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+/* ---- arriba: el próximo en llegar y el último que pasó ---- */
+.nx-ahora {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: stretch;
+}
+
+.nx-ahora > div {
+    min-width: 0;
+    display: flex;
+}
+
+.nx-ahora > div > div {
+    flex: 1;
+}
+
+.nx-lbl {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.nx-proximo {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--warning-50);
+    border: 1px solid #fde68a;
+    border-radius: var(--radius-lg);
+    padding: 12px 16px;
+}
+
+.nx-proximo .nx-lbl {
+    color: var(--warning-700);
+}
+
+.nx-proximo.nx-proximo-nadie {
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+}
+
+.nx-proximo.nx-proximo-nadie .nx-lbl {
+    color: var(--text-muted);
+}
+
+.nx-nadie {
+    font-size: 14px;
+    color: var(--text);
+}
+
+.nx-proximo-fila,
+.nx-ultimo-fila {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.nx-bus-grande {
+    font-size: 34px;
+    font-weight: 900;
+    line-height: 1;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.nx-proximo-info,
+.nx-ultimo-info {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+}
+
+.nx-proximo-cuando {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--warning-700);
+}
+
+.nx-proximo-cuando small {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.nx-proximo-sub {
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.nx-proximo-sub b {
+    color: var(--text);
+}
+
+.nx-ultimo {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--primary-600);
+    border-radius: var(--radius-lg);
+    padding: 12px 16px;
+}
+
+.nx-ultimo .nx-lbl {
+    color: var(--primary-700);
+}
+
+.nx-ultimo.nx-ultimo-vacio {
+    font-size: 13px;
+    color: var(--text-muted);
+    border-left-color: var(--border-strong);
+}
+
+.nx-ultimo-que {
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.nx-ultimo-que b,
+.nx-ultimo-antes b {
+    color: var(--text);
+}
+
+.nx-ultimo-antes {
+    font-size: 12.5px;
+    color: var(--text-muted);
+}
+
+.nx-ultimo-frec {
+    font-size: 13.5px;
+    color: var(--text);
+}
+
+.nx-ultimo-normal {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+/* ---- barra de Nutibara a Exposiciones ---- */
+.nx-barra {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    max-width: 340px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.nx-barra-riel {
+    position: relative;
+    flex: 1;
+    height: 8px;
+    min-width: 50px;
+    border-radius: 999px;
+    background: var(--gray-200);
+    overflow: hidden;
+}
+
+.nx-barra-llena {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: 999px;
+    background: #d97706;
+}
+
+.nx-barra-ext {
+    white-space: nowrap;
+}
+
+.nx-riel-mini {
+    display: block;
+    height: 5px;
+    margin-top: 4px;
+    max-width: 160px;
+    border-radius: 999px;
+    background: var(--gray-200);
+    overflow: hidden;
+}
+
+.nx-riel-mini span {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--gray-400);
+}
+
+/* ---- cuentas ---- */
+.nx-cuentas {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.nx-cuenta b {
+    color: var(--text);
+    font-size: 15px;
+}
+
+.nx-nota {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--radius, 8px);
+    background: var(--primary-50);
+    color: var(--primary-700);
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+
+.nx-nota[hidden] {
+    display: none;
+}
+
+/* ---- columnas y tarjetas ---- */
+.nx-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+}
+
+.nx-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+.nx-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-xs);
+    padding: 12px 14px;
+    min-width: 0;
+}
+
+.nx-card h3 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.nx-card h3 small {
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.nx-card-cabeza {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.nx-paso-mas {
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--primary-700);
+    cursor: pointer;
+}
+
+.nx-paso-mas:hover {
+    text-decoration: underline;
+}
+
+.nx-vacio {
+    padding: 10px 2px;
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.nx-pie,
+.nx-expo-otros {
+    margin-top: 8px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+}
+
+.nx-expo-otros b,
+.nx-pie b {
+    color: var(--text);
+}
+
+/* ---- tablas ---- */
+.nx-tabla-box {
+    overflow-x: auto;
+}
+
+.nx-tabla {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+
+.nx-tabla th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+}
+
+.nx-tabla td {
+    padding: 8px;
+    border-bottom: 1px solid var(--gray-100);
+    vertical-align: middle;
+}
+
+.nx-tabla tr.nx-fila-expo td {
+    background: #eff6ff;
+}
+
+.nx-bus {
+    font-weight: 800;
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.nx-orden {
+    font-weight: 700;
+    color: var(--success-700);
+    white-space: nowrap;
+}
+
+.nx-it {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.nx-hace,
+.nx-falta {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.nx-falta {
+    display: block;
+    margin-top: 3px;
+}
+
+.nx-llega {
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+.nx-donde {
+    min-width: 150px;
+}
+
+.nx-ojo {
+    display: block;
+    margin-top: 3px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--warning-700);
+}
+
+.nx-chip {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.nx-chip-ok {
+    background: var(--success-50);
+    color: var(--success-700);
+}
+
+.nx-chip-sin {
+    background: var(--warning-50);
+    color: var(--warning-700);
+}
+
+.nx-chip-expo {
+    background: #dbeafe;
+    color: #1d4ed8;
+}
+
+/* ---- lo que pasó ---- */
+.nx-ev {
+    display: grid;
+    grid-template-columns: 48px 44px minmax(0, 1fr);
+    gap: 8px;
+    align-items: baseline;
+    padding: 6px 2px;
+    border-bottom: 1px solid var(--gray-100);
+    font-size: 13px;
+}
+
+.nx-ev-hora {
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.nx-ev-bus {
+    font-weight: 800;
+    color: var(--text);
+}
+
+.nx-ev-que {
+    color: var(--text-secondary);
+}
+
+.nx-ev-que small {
+    color: var(--text-muted);
+}
+
+.nx-ev-llego .nx-ev-que { color: var(--success-700); }
+.nx-ev-salio .nx-ev-que { color: var(--warning-700); }
+.nx-ev-paso .nx-ev-que { color: #1d4ed8; }
+
+/* ---- mapa: cada bus en su punto exacto del GPS ---- */
+#nxMapa {
+    height: 320px;
+    border-radius: var(--radius);
+    background: var(--gray-100);
+}
+
+.leaflet-tooltip.nx-tip {
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid var(--border);
+    box-shadow: none;
+    padding: 1px 5px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.leaflet-tooltip.nx-tip::before {
+    display: none;
+}
+
+.leaflet-tooltip.nx-tip-gris {
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.nx-leyenda {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.nx-punto {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    margin-right: 4px;
+    vertical-align: -1px;
+}
+
+@media (max-width: 860px) {
+    .nx-grid,
+    .nx-ahora {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 560px) {
+    #paneNuti {
+        padding: 10px 10px 16px;
+    }
+
+    .nx-bus-grande {
+        font-size: 28px;
+    }
+
+    .nx-tabla {
+        font-size: 13px;
+    }
+
+    .nx-tabla td,
+    .nx-tabla th {
+        padding: 6px 5px;
+    }
+
+    .nx-tabla th {
+        white-space: normal;
+        vertical-align: bottom;
+    }
+
+    .nx-donde {
+        min-width: 90px;
+    }
+
+    /* la hora va debajo, para que la tabla quepa sin correrse de lado */
+    .nx-llega small,
+    .nx-tabla small.nx-hace {
+        display: block;
+    }
+
+    #nxMapa {
+        height: 260px;
+    }
+
+    /* en el celular sobran: la hora de llegada a Nutibara (la espera ya lo dice) y la columna "Va a" de los que bajan */
+    .nx-tabla-nuti th:nth-child(3),
+    .nx-tabla-nuti td:nth-child(3),
+    .nx-tabla-vienen th:nth-child(2),
+    .nx-tabla-vienen td:nth-child(2) {
+        display: none;
+    }
+
+    .nx-barra-ext {
+        display: none;
+    }
+}
