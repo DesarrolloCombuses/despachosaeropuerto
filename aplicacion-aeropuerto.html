@@ -137,6 +137,14 @@
             <span>Centro comercial</span>
             <span id="tabCcBadge" class="tab-badge">0</span>
         </button>
+        <!-- v1.39.0 (17-dic): Almacentro en su propia pestaña (usa el mismo panel y el mismo js/css del centro comercial) -->
+        <button class="tab" data-tab="alm" role="tab" aria-selected="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M20 4H4v2h16V4zm1 10v-2l-1-5H4l-1 5v2h1v6h10v-6h4v6h2v-6h1zm-9 4H6v-4h6v4z" fill="currentColor"/>
+            </svg>
+            <span>Almacentro</span>
+            <span id="tabAlmBadge" class="tab-badge">0</span>
+        </button>
         <button class="tab" data-tab="realizados" role="tab" aria-selected="false">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                 <path d="M9 11l3 3L22 4" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -334,7 +342,7 @@
                 <div>
                     <h2 class="cc-titulo">Centro comercial San Diego</h2>
                     <!-- v1.39.0 (17-dic): comentario oculto por ahora -->
-                    <p class="cc-subtitulo" hidden>Los que bajan del aeropuerto con el 4507 entran apenas llegan a la glorieta de San Diego, en orden de llegada. Se despachan desde aquí hacia el aeropuerto: el que está en la bahía del CC sale con 4504 y el de la bahía de Almacentro con 4505. Si uno pasa 20 min fuera de las bahías, la pantalla le pregunta si lo desenturna.</p>
+                    <p class="cc-subtitulo" hidden>Los que bajan del aeropuerto con Aeropuerto-Tunel-ccsandiego entran apenas llegan a la glorieta de San Diego, en orden de llegada. Se despachan desde aquí hacia el aeropuerto: el que está en la bahía del CC sale con ccsandiego-tunel-aeropuerto y el de la bahía de Almacentro con Almacentro-Tunel-Aeropuerto. Si uno pasa 20 min fuera de las bahías, la pantalla le pregunta si lo desenturna.</p>
                 </div>
                 <div class="cc-cabeza-der">
                     <span id="ccActualizado" class="cc-actualizado"></span>
@@ -350,11 +358,11 @@
             <div class="cc-grid">
                 <div class="cc-col">
                     <section class="cc-card">
-                        <h3>Lista del centro comercial</h3>
+                        <h3 id="ccListaTit">Lista de la bahía del centro comercial</h3>
                         <div id="ccLista" class="cc-tabla-box"></div>
                     </section>
                     <section class="cc-card">
-                        <h3>Vienen bajando <small>(despachados del aeropuerto con 4507)</small></h3>
+                        <h3>Vienen bajando <small>(despachados del aeropuerto con Aeropuerto-Tunel-ccsandiego)</small></h3>
                         <div id="ccVienen"></div>
                     </section>
                 </div>

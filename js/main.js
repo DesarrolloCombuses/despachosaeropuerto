@@ -263,6 +263,11 @@
         enlaceWhatsapp: function (cel) { return enlaceWhatsapp(cel); },
         iconoWhatsapp: function () { return ICONO_WA; },
         asegurarConductores: function () { return conductores.length || GESTOR ? Promise.resolve() : cargarConductores(); },
+        // v1.39.0: la base del conductor según el correo de la hoja de Sonar (si no está en la programación del día)
+        baseDeDrId: function (drId) {
+            const c = drId ? conductorPorDrId(drId) : null;
+            return c ? extraerBase(c.email) : "";
+        },
     };
 
     function textoMotivo(lista, codigo) {
@@ -786,8 +791,10 @@
             btn.classList.toggle("active", isActive);
             btn.setAttribute("aria-selected", isActive ? "true" : "false");
         });
+        // v1.39.0: la pestaña Almacentro usa el mismo panel del centro comercial (js/centro-comercial.js)
+        const panel = name === "alm" ? "cc" : name;
         document.querySelectorAll(".pane").forEach(function (pane) {
-            pane.classList.toggle("active", pane.id === "pane" + capitalize(name));
+            pane.classList.toggle("active", pane.id === "pane" + capitalize(panel));
         });
         // Leaflet necesita invalidateSize si el contenedor cambió de visibilidad
         if (name === "mapa" && map) {
@@ -795,7 +802,7 @@
                 map.invalidateSize();
             }, 50);
         }
-        if (name === "cc" && window.CentroComercial) window.CentroComercial.mostrar();   // v1.37.0 (prueba)
+        if ((name === "cc" || name === "alm") && window.CentroComercial) window.CentroComercial.mostrar(name);   // v1.37.0 / v1.39.0
         if (GESTOR) { refrescarGestor({ tab: true }); return; } // v1.33.0: solo lo de esta pestaña
         // Cargar despachos cuando se entra a esa pestaña (si no se ha cargado todavía)
         if (name === "despachos" && !despachos.length && !despachosLoading) {
@@ -2077,8 +2084,9 @@
             return;
         }
         caja.innerHTML =
-            '<div class="itin-fijo-sale">Sale con <b>' + escapeHtml(elegido.id) + "</b> · " + escapeHtml(elegido.nombre) + "</div>" +
+            '<div class="itin-fijo-sale">Sale con <b>' + escapeHtml(elegido.nombre) + "</b></div>" +    // v1.39.0: el nombre, sin el número
             (op.porQue ? '<div class="itin-fijo-por">' + escapeHtml(op.porQue) + "</div>" : "") +
+            (op.datos ? '<div class="itin-fijo-datos">' + escapeHtml(op.datos) + "</div>" : "") +
             '<button type="button" class="btn btn-ghost itin-fijo-otro" id="assignItinOtro">Usar otro itinerario de subida</button>';
         caja.hidden = false;
         select.hidden = true;

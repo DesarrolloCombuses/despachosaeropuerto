@@ -1164,3 +1164,67 @@ select#assignItin[hidden] {
         display: none;
     }
 }
+
+/* ============================================================================
+   v1.39.0 (17-dic, tarde): dos pestañas (centro comercial / Almacentro), base del conductor y salidas de hoy
+   ========================================================================== */
+.cc-hoy {
+    display: inline-block;
+    margin-top: 3px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--primary-50);
+    color: var(--primary-700);
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.cc-hoy-0 {
+    background: var(--gray-100);
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.cc-cond-base {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--warning-50);
+    color: var(--warning-700);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
+.cc-sigue-hoy {
+    display: block;
+    margin-top: 4px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--primary-700);
+}
+
+.itin-fijo-datos {
+    flex-basis: 100%;           /* debajo de la explicación, todo el ancho */
+    order: 4;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+/* en el celular el itinerario de cada renglón sobra: lo dice la cabeza de la bahía */
+@media (max-width: 560px) {
+    .cc-tabla .cc-sale-con {
+        display: none;
+    }
+
+    /* "0 salidas hoy" se parte en dos renglones para que la tabla no se salga de lado */
+    .cc-tabla .cc-hoy {
+        white-space: normal;
+        border-radius: 6px;
+        font-size: 11px;
+        line-height: 1.25;
+    }
+}

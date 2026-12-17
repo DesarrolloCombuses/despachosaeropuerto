@@ -25,6 +25,10 @@
    y con qué itinerario sale cada uno, con la opción de escoger otro, solo de subida (hacia el aeropuerto).
    También: cuánto lleva cada bus EN la bahía (tabla bahia_desde, SQL v24), a qué hora salió el despachado y hace
    cuánto (frecuencia de 15 min), y el conductor del biométrico con su WhatsApp.
+   Y (17-dic, tarde): el centro comercial y Almacentro en DOS PESTAÑAS (cada una con su bahía, su turno, su "Sigue",
+   su frecuencia y sus salidas; la lista del programa sigue siendo una sola), los itinerarios por su NOMBRE (no el
+   número), la BASE del conductor (la de la programación del día) y cuántas veces SALIÓ HOY cada bus por esa bahía
+   (de 12 a 12 de la noche).
 
    No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
    pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
@@ -83,6 +87,24 @@
     const BAHIAS_CADA_MS = 20000;
     const BAHIA_VISTO_MS = 5 * 60000;       // si la base no lo ha visto en la bahía hace más de esto, no se dice el tiempo
     const CONDUCTORES_CADA_MS = 60000;
+    // v1.39.0 (17-dic, tarde): dos pestañas con el mismo panel. "cc" = bahía del centro comercial (sale con 4504) y
+    // "alm" = bahía de Almacentro (sale con 4505). La lista del programa es UNA (punto Almacentro): cada pestaña muestra
+    // los de su bahía, con su propio turno, y aparte los que todavía no llegan a ninguna de las dos.
+    const VISTAS = {
+        cc: { tab: "Centro comercial", titulo: "Centro comercial San Diego", bahia: "Bahía del centro comercial", enLa: "bahía del centro comercial",
+              de: "del centro comercial", por: "por el centro comercial", badge: "tabCcBadge" },
+        alm: { tab: "Almacentro", titulo: "Almacentro", bahia: "Bahía de Almacentro", enLa: "bahía de Almacentro",
+               de: "de Almacentro", por: "por Almacentro", badge: "tabAlmBadge" },
+    };
+    const BAHIA_DE_IT = { "4504": "cc", "4505": "alm" };
+    // v1.39.0: los itinerarios se muestran por su nombre (el de Sonar), nunca por el número
+    const NOMBRES_IT = {
+        "4507": "Aeropuerto-Tunel-ccsandiego", "3385": "Aeropuerto-San Diego-Tunel", "4504": "ccsandiego-tunel-aeropuerto",
+        "4505": "Almacentro-Tunel-Aeropuerto", "4503": "Aeropuerto-Tunel-Exposiciones-Nutibara", "4413": "Aeropuerto-Exposiciones",
+        "4502": "Nutibara-exposiciones-tunel-aeropuerto", "4501": "Aeropuerto-autopista-terminalnorte",
+        "4500": "Terminalnorte-autopista-aeropuerto",
+    };
+    const CONTEO_CADA_MS = 60000;           // las salidas de hoy: una vez por minuto con la pestaña abierta
     const MOTIVOS_SALTO = [
         ["sin_conductor", "El de adelante no tiene conductor"],
         ["no_sale", "El de adelante no va a salir (fin de turno, descanso)"],
@@ -142,6 +164,14 @@
     let conductoresBus = {};     // v1.39.0: interno -> { nombre, drId, segun, desde, cel } (biométrico)
     let conductoresUltima = 0;
     let pidiendoCond = false;
+    let vista = "cc";            // v1.39.0: la pestaña que se está viendo ("cc" o "alm")
+    let conteoFilas = [];        // v1.39.0: salidas de hoy con 4504 / 4505 (despachos_realizados + enturne_viajes)
+    let conteoOk = false;
+    let conteoUltima = 0;
+    let pidiendoConteo = false;
+    let hoyMapa = null;          // v1.39.0: { cc: { bus: n }, alm: { bus: n } } (se arma en cada pintar)
+    let polyCc = null;           // v1.39.0: las dos bahías del mapa (la de la pestaña se resalta)
+    let polyAlm = null;
 
     function app() { return window.AeroApp || null; }
 
@@ -336,7 +366,7 @@
 
     function preguntarSiToca(lista) {
         const a = app();
-        if (!activo || !filasOk || !a || a.pestana() !== "cc" || document.visibilityState !== "visible") return;
+        if (!activo || !filasOk || !a || !esPestana(a.pestana()) || document.visibilityState !== "visible") return;
         const v = document.getElementById("ccVentana");
         if (v && !v.hidden) return;                     // ya hay una ventana abierta: no se le pone otra encima
         const abiertas = ["assignModal", "manualModal"].some(function (id) {
@@ -357,7 +387,7 @@
         guardarFuera();
         const v = ventana(
             '<h3 class="cc-pregunta-tit">¿Desea desenturnar el ' + esc(b.interno) + "?</h3>" +
-            '<p class="cc-pregunta-txt">Va <b>' + esc(b.turno) + ".º</b> en la lista del centro comercial y lleva <b>" + esc(lleva) +
+            '<p class="cc-pregunta-txt">Está en la lista desde las <b>' + esc(hora(b.llego)) + "</b> y lleva <b>" + esc(lleva) +
             "</b> fuera de las bahías (" + esc(donde) + ").</p>" +
             '<p class="cc-ventana-ayuda">La pantalla no lo saca sola: usted decide. Si lo deja, vuelve a preguntar en ' + OTRA_VEZ_MIN +
             " min si sigue fuera.</p>" +
@@ -382,17 +412,22 @@
         }
         if (!foto) return null;      // la pantalla no estaba abierta cuando salió
         const yo = foto.buses.find(function (x) { return x.interno === b; });
-        const adelante = foto.buses.filter(function (x) { return x.turno < yo.turno; });
+        // v1.39.0: cada bahía tiene su turno: solo cuentan los de adelante en la MISMA bahía (la donde estaba; si no
+        // estaba en ninguna, la de su itinerario; con otro itinerario y fuera de las dos, cualquiera de las dos)
+        const it = itId(d.itinerario_id, d.itinerario);
+        const miBahia = yo.sitio === "cc" || yo.sitio === "alm" ? yo.sitio : (BAHIA_DE_IT[it] || null);
+        const deMiBahia = function (x) { return miBahia ? x.sitio === miBahia : (x.sitio === "cc" || x.sitio === "alm"); };
+        const adelante = foto.buses.filter(function (x) { return x.turno < yo.turno && deMiBahia(x); });
         const reales = adelante.filter(function (x) { return x.llego && yo.llego && yo.llego - x.llego >= ANTES_MIN * 60000; });
-        const enBahias = reales.filter(function (x) { return x.sitio === "cc" || x.sitio === "alm"; });
         // el de adelante que también salió casi al mismo tiempo no se quedó esperando: salieron juntos
-        const juntos = enBahias.filter(function (x) { return salioCerca(x.interno, t); });
-        const enPunto = enBahias.filter(function (x) { return juntos.indexOf(x) < 0; });
+        const juntos = reales.filter(function (x) { return salioCerca(x.interno, t); });
+        const enPunto = reales.filter(function (x) { return juntos.indexOf(x) < 0; });
         const r = {
-            turno: yo.turno, de: foto.buses.length, llego: yo.llego || null,
-            res: enPunto.length ? "salto" : (reales.length - juntos.length ? "explicado" : "orden"),
+            turno: adelante.length + 1, de: foto.buses.filter(deMiBahia).length + (deMiBahia(yo) ? 0 : 1), llego: yo.llego || null,
+            bahia: miBahia,
+            res: enPunto.length ? "salto" : "orden",
             saltados: enPunto.map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
-            fuera: reales.filter(function (x) { return enBahias.indexOf(x) < 0; }).map(function (x) { return { bus: x.interno, sitio: x.sitio }; }),
+            fuera: [],
             juntos: juntos.map(function (x) { return x.interno; }),
         };
         // un salto se deja fijo pasados 2 min: si el de adelante sale enseguida, se vuelve a mirar y queda "juntos"
@@ -427,6 +462,11 @@
     // ---------------------------------------------------------------- despachar hacia el aeropuerto (4504 / 4505)
     function enBahia(b) { return b.sitio.k === "cc" || b.sitio.k === "alm"; }
 
+    // v1.39.0: la bahía de un bus: donde está; si no está en ninguna, la de la pestaña desde donde lo despachan
+    function bahiaDeBus(b) { return enBahia(b) ? b.sitio.k : vista; }
+
+    function esPestana(t) { return t === "cc" || t === "alm"; }
+
     // el despacho que ya le hicieron después de llegar (el programa lo saca de la lista en la vuelta siguiente).
     // v1.38.0: con cualquier itinerario (antes solo 4504/4505): al que despachan con el 4507 desde aquí también se va.
     function yaDespachado(b) {
@@ -436,7 +476,7 @@
         despachos.forEach(function (d) {
             const it = itId(d.itinerario_id, d.itinerario), t = ms(d.created_at);
             if (!DE_PASO[it] && bus(d.interno) === b.interno && t && (!b.llego || t > b.llego) &&
-                ahora - t < DESPACHADO_MIN * 60000 && (!hay || t > hay.t)) hay = { t: t, it: it };
+                ahora - t < DESPACHADO_MIN * 60000 && (!hay || t > hay.t)) hay = { t: t, it: it, nombre: nombreIt(it, d.itinerario) };
         });
         return hay;
     }
@@ -462,19 +502,24 @@
         return todos.map(function (s) {
             const c = deConfig.find(function (i) { return i.id === s.id; });
             const nombre = (c && c.nombre) || s.nombre;
-            return { id: s.id, grupo: s.grupo, nombre: nombre, etiqueta: s.id + " · " + nombre };
+            return { id: s.id, grupo: s.grupo, nombre: nombre, etiqueta: nombre };      // v1.39.0: el nombre, sin el número
         });
     }
 
-    function nombreIt(id) {
-        const x = subidasCc().find(function (i) { return i.id === id; });
-        return x ? x.nombre : "";
+    // v1.39.0: el nombre del itinerario (el de la configuración o el de Sonar); el número solo si no hay nombre
+    function nombreIt(id, nombre) {
+        const a = app();
+        const s = String(id == null ? "" : id).trim();
+        const c = ((a && a.cfg && a.cfg.ITINERARIOS) || []).find(function (i) { return i.id === s; });
+        return (c && c.nombre) || NOMBRES_IT[s] || String(nombre || "").trim() || s || "otro itinerario";
     }
 
     // los que esperan EN las bahías, adelante en la lista y llegaron 3 min antes o más: si sale este, a ellos se los salta
+    // v1.39.0: solo los de SU bahía (cada bahía tiene su turno)
     function seSaltaA(b, lista) {
+        const k = bahiaDeBus(b);
         return lista.filter(function (x) {
-            return x.turno < b.turno && enBahia(x) && !x.despachado && x.llego && b.llego && b.llego - x.llego >= ANTES_MIN * 60000;
+            return x.turno < b.turno && x.sitio.k === k && !x.despachado && x.llego && b.llego && b.llego - x.llego >= ANTES_MIN * 60000;
         });
     }
 
@@ -489,16 +534,16 @@
         if (!puedeDespachar()) return;
         const lista = armarLista().lista;
         const b = lista.find(function (x) { return x.interno === interno; });
-        if (!b) { app().toast("error", "El " + interno + " ya no está en la lista del centro comercial."); return; }
+        if (!b) { app().toast("error", "El " + interno + " ya no está en la lista."); return; }
         if (b.despachado) {
-            app().toast("error", "El " + interno + " ya salió con " + b.despachado.it + " a las " + hora(b.despachado.t) + ".");
+            app().toast("error", "El " + interno + " ya salió con " + (b.despachado.nombre || nombreIt(b.despachado.it)) + " a las " + hora(b.despachado.t) + ".");
             return;
         }
         const saltados = seSaltaA(b, lista);
         if (!saltados.length) { abrirDespacho(b, ""); return; }
         const primero = saltados[0];
         const v = ventana(
-            '<h3 class="cc-pregunta-tit">Antes del ' + esc(b.interno) + " están esperando en las bahías</h3>" +
+            '<h3 class="cc-pregunta-tit">Antes del ' + esc(b.interno) + " están esperando en la " + esc(textoBahia(bahiaDeBus(b))) + "</h3>" +
             '<ul class="cc-saltados">' + saltados.map(function (x) {
                 return "<li><b>" + esc(x.interno) + "</b> · " + esc(x.turno) + ".º · " + esc(textoBahia(x.sitio.k)) +
                     " · llegó " + esc(hora(x.llego)) + " (lleva " + esc(textoMin(minutos(x.llego))) + ")</li>";
@@ -526,12 +571,19 @@
 
     function abrirDespacho(b, obs) {
         cerrarVentana();
-        const sale = SALE_CON[b.sitio.k] || "";
-        // v1.39.0: la ventana dice con cuál sale (el de su bahía) y deja escoger otro, solo de subida
+        const k = bahiaDeBus(b);
+        const sale = SALE_CON[k] || "";
+        // v1.39.0: la ventana dice con cuál sale (el de su bahía; si no está en ninguna, el de la pestaña) y deja escoger
+        // otro, solo de subida. También la base del conductor y cuántas veces salió hoy por esta bahía.
+        const c = conductoresBus[b.interno];
+        const n = vecesHoy(b.interno, k);
+        const datos = [c && c.base ? "Conductor de la " + c.base : "",
+                       n != null ? hoyFrase(n, k) : ""].filter(Boolean).join(" · ");
         app().despachar(
             { interno: b.interno, vehicle_id: String(b.vehicleId || ""), driver_id: String(b.driver || ""), itinerario: "" },
-            { itins: subidasCc(), elegido: sale, obs: obs,
-              porQue: sale ? "Está en la " + textoBahia(b.sitio.k) + ": sale con el itinerario de esa bahía." : "" });
+            { itins: subidasCc(), elegido: sale, obs: obs, datos: datos,
+              porQue: enBahia(b) ? "Está en la " + textoBahia(k) + ": sale con el itinerario de esa bahía."
+                  : "Todavía no está en una bahía: se despacha desde la pestaña " + VISTAS[k].tab + "." });
     }
 
     // main.js avisa cuando el despacho salió bien (de "Asignar" o del despacho manual)
@@ -569,7 +621,7 @@
         try {
             const desde = new Date(Date.now() - Math.max(SALIERON_H * 60, VIENEN_MAX_MIN) * 60000).toISOString();
             const { data, error } = await a.client.from(a.cfg.TABLA_REALIZADOS || "despachos_realizados")
-                .select("vehicle_id,interno,itinerario_id,itinerario,estado,cancelled_at,created_at,observaciones")
+                .select("id,reg_id,vehicle_id,interno,itinerario_id,itinerario,estado,cancelled_at,created_at,observaciones")
                 .gte("created_at", desde)
                 .order("created_at", { ascending: false })
                 .limit(400);
@@ -587,6 +639,125 @@
         cargarCambiosCc();
         cargarBahias();          // v1.39.0
         cargarConductoresCc();   // v1.39.0
+        cargarConteoHoy();       // v1.39.0
+    }
+
+    // ---------------------------------------------------------------- v1.39.0: salidas de hoy y base del conductor
+    function fechaCo(dias) {           // la fecha de Colombia (UTC-5, sin horario de verano), corrida tantos días
+        return new Date(Date.now() - 5 * 3600000 + (dias || 0) * 86400000).toISOString().slice(0, 10);
+    }
+
+    function medianocheCo() {          // las 12 de la noche de hoy, hora de Colombia
+        const d = new Date(Date.now() - 5 * 3600000);
+        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 5, 0, 0);
+    }
+
+    function claveSalida(d, t) {
+        if (d.reg_id) return "r" + d.reg_id;
+        if (d.id != null) return "d" + d.id;
+        return "t" + bus(d.interno) + "|" + t;
+    }
+
+    // Cuántas veces salió hoy cada bus por cada bahía (4504 el centro comercial, 4505 Almacentro), de 12 a 12 de la
+    // noche. Junta los despachos de esta aplicación (despachos_realizados, al momento) con los viajes que el programa
+    // lee de Sonar (enturne_viajes: llegan con unos minutos de atraso y traen también los que se despacharon por fuera
+    // de esta aplicación). El mismo despacho (reg_id de Sonar) cuenta una sola vez. Una vez por minuto, pestaña abierta.
+    async function cargarConteoHoy() {
+        const a = app();
+        if (!a || !activo || pidiendoConteo || Date.now() - conteoUltima < CONTEO_CADA_MS) return;
+        pidiendoConteo = true;
+        conteoUltima = Date.now();
+        try {
+            const desde = new Date(medianocheCo()).toISOString();
+            const its = Object.keys(BAHIA_DE_IT);
+            const r = await Promise.all([
+                a.client.from(a.cfg.TABLA_REALIZADOS || "despachos_realizados")
+                    .select("id,reg_id,interno,itinerario_id,itinerario,estado,cancelled_at,created_at")
+                    .gte("created_at", desde).in("itinerario_id", its).limit(2000),
+                a.client.from("enturne_viajes").select("reg_id,interno,itinerario_id,despacho_en")
+                    .in("dia", [fechaCo(-1), fechaCo(0)]).in("itinerario_id", its).gte("despacho_en", desde).limit(2000),
+            ]);
+            if (r[0].error) throw r[0].error;
+            const filasHoy = [];
+            (r[0].data || []).forEach(function (d) {
+                if (d.cancelled_at || String(d.estado || "").toUpperCase() === "CANCELADO") return;
+                const t = ms(d.created_at);
+                filasHoy.push({ k: claveSalida(d, t), bus: bus(d.interno), v: BAHIA_DE_IT[itId(d.itinerario_id, d.itinerario)], t: t });
+            });
+            if (r[1].error) console.warn("[CC] viajes de hoy:", r[1].error.message);
+            else (r[1].data || []).forEach(function (d) {
+                const t = ms(d.despacho_en);
+                filasHoy.push({ k: claveSalida(d, t), bus: bus(d.interno), v: BAHIA_DE_IT[itId(d.itinerario_id)], t: t });
+            });
+            conteoFilas = filasHoy;
+            conteoOk = true;
+            pintar();
+        } catch (e) {
+            console.warn("[CC] salidas de hoy:", e && e.message);
+        } finally {
+            pidiendoConteo = false;
+        }
+    }
+
+    // { cc: { bus: veces }, alm: { bus: veces } } con lo leído y los despachos de las últimas horas (el que acaban de
+    // despachar cuenta enseguida, sin esperar el minuto)
+    function contarHoy() {
+        const h0 = medianocheCo(), vistos = {}, m = { cc: {}, alm: {} };
+        const recientes = despachos.map(function (d) {
+            const t = ms(d.created_at);
+            return { k: claveSalida(d, t), bus: bus(d.interno), v: BAHIA_DE_IT[itId(d.itinerario_id, d.itinerario)], t: t };
+        });
+        conteoFilas.concat(recientes).forEach(function (f) {
+            if (!f.v || !f.bus || !f.t || f.t < h0 || vistos[f.k]) return;
+            vistos[f.k] = true;
+            m[f.v][f.bus] = (m[f.v][f.bus] || 0) + 1;
+        });
+        return m;
+    }
+
+    function vecesHoy(interno, k) {
+        if (!hoyMapa || !hoyMapa[k]) return null;
+        return hoyMapa[k][interno] || 0;
+    }
+
+    function vecesTxt(n) { return n === 0 ? "ninguna vez" : n === 1 ? "1 vez" : n + " veces"; }
+
+    function hoyFrase(n, k) {
+        return n ? "Hoy salió " + vecesTxt(n) + " " + VISTAS[k].por : "Hoy no ha salido " + VISTAS[k].por;
+    }
+
+    function claveCed(c) { return String(c == null ? "" : c).replace(/\D/g, "").replace(/^0+/, ""); }
+
+    function textoBase(x) {
+        const s = String(x || "").trim().toUpperCase().replace(/\s+/g, " ");
+        if (/^\d+$/.test(s)) return "BASE " + s;          // "3" -> "BASE 3"
+        return s.replace(/^BASE ?(\d+)$/, "BASE $1");     // "BASE3" -> "BASE 3"
+    }
+
+    // la base de cada conductor según la programación del día (CombuAsigna: programacion_turnos), por la cédula
+    async function basesDe(a, ceds) {
+        const claves = [], variantes = [];
+        ceds.forEach(function (c) {
+            const k = claveCed(c);
+            if (!k || claves.indexOf(k) >= 0) return;
+            claves.push(k);
+            variantes.push(k, "0" + k, "00" + k);     // la cédula puede venir con ceros adelante
+        });
+        const out = {};
+        if (!claves.length) return out;
+        try {
+            const { data, error } = await a.client.from("programacion_turnos").select("dni,base,fecha")
+                .in("dni", variantes).gte("fecha", fechaCo(-1)).lte("fecha", fechaCo(0))
+                .order("fecha", { ascending: false }).limit(1000);
+            if (error) throw error;
+            (data || []).forEach(function (r) {
+                const k = claveCed(r.dni), b = textoBase(r.base);
+                if (k && b && !out[k]) out[k] = b;      // la más nueva (hoy antes que ayer)
+            });
+        } catch (e) {
+            console.warn("[CC] bases:", e && e.message);
+        }
+        return out;
     }
 
     // v1.39.0: desde qué hora está cada bus en su bahía (SQL v24: la base lo anota cada 30 s con el GPS)
@@ -630,7 +801,12 @@
                 if (ced) ceds.push(ced);
             });
             const cels = ceds.length ? await a.celularesDe(ceds) : {};
-            Object.keys(m).forEach(function (k) { if (m[k].ced && cels[m[k].ced]) m[k].cel = cels[m[k].ced]; });
+            const bases = ceds.length ? await basesDe(a, ceds) : {};      // v1.39.0
+            Object.keys(m).forEach(function (k) {
+                if (m[k].ced && cels[m[k].ced]) m[k].cel = cels[m[k].ced];
+                // la base: la de la programación del día; si no está programado, la del correo en la hoja de Sonar
+                m[k].base = (m[k].ced && bases[claveCed(m[k].ced)]) || textoBase(a.baseDeDrId ? a.baseDeDrId(m[k].drId) : "");
+            });
             conductoresBus = m;
             pintar();
         } catch (e) {
@@ -673,7 +849,8 @@
             return BAJAN[it] && t && ahora - t < VIENEN_MAX_MIN * 60000 && !enLista[bus(d.interno)] && !salioDeLaLista(d);
         }).map(function (d) {
             const pos = posicionDe(d.vehicle_id);
-            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), salio: ms(d.created_at), pos: pos,
+            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), nombre: nombreIt(itId(d.itinerario_id, d.itinerario), d.itinerario),
+                     salio: ms(d.created_at), pos: pos,
                      falta: pos ? metros([pos.lat, pos.lon], GLORIETA) : null };
         }).sort(function (x, y) { return x.salio - y.salio; });
     }
@@ -684,11 +861,31 @@
             const it = itId(d.itinerario_id, d.itinerario);
             const t = ms(d.created_at);
             if (!t || ahora - t >= SALIERON_H * 3600000 || DE_PASO[it]) return false;
-            return SALE_POR[it] || salioDeLaLista(d);       // v1.38.0: también el que salió de aquí con otro (4507)
+            if (!SALE_POR[it] && !salioDeLaLista(d)) return false;     // v1.38.0: también el que salió de aquí con otro (4507)
+            const v = vistaDeSalida(d, it);                             // v1.39.0: cada pestaña con las suyas
+            return !v || v === vista;
         }).map(function (d) {
-            return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario) || String(d.itinerario || "otro"), t: ms(d.created_at), ev: evaluar(d),
+            const it = itId(d.itinerario_id, d.itinerario);
+            return { interno: bus(d.interno), it: it || String(d.itinerario || "otro"), nombre: nombreIt(it, d.itinerario),
+                     t: ms(d.created_at), ev: evaluar(d),
                      obs: /^Pasó adelante/.test(String(d.observaciones || "")) ? String(d.observaciones) : "" };
         });
+    }
+
+    // v1.39.0: por cuál bahía salió: por el itinerario (4504 el centro comercial, 4505 Almacentro); con otro itinerario,
+    // la bahía donde esta pantalla lo vio por última vez antes del despacho (null: en ninguna, sale en las dos pestañas)
+    function vistaDeSalida(d, it) {
+        if (BAHIA_DE_IT[it]) return BAHIA_DE_IT[it];
+        const e = salidas[claveDesp(d)];
+        if (e && e.bahia) return e.bahia;
+        const t = ms(d.created_at), b = bus(d.interno);
+        for (let i = historial.length - 1; i >= 0; i--) {
+            const h = historial[i];
+            if (t && h.t > t + 40000) continue;
+            const x = h.buses.find(function (y) { return y.interno === b; });
+            if (x) return x.sitio === "cc" || x.sitio === "alm" ? x.sitio : null;
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------- v1.39.0: tiempo en la bahía, frecuencia, conductor
@@ -721,6 +918,7 @@
             : c.segun === "programacion" ? "programado, sin marcar" : "";
         return '<span class="cc-cond' + (grande ? " cc-cond-grande" : "") + '">' +
             '<span class="cc-cond-nombre">' + esc(c.nombre) + "</span>" +
+            (c.base ? '<span class="cc-cond-base" title="Base del conductor">' + esc(c.base) + "</span>" : "") +
             (marca ? '<span class="cc-cond-marca">' + esc(marca) + "</span>" : "") +
             (url ? '<a class="cc-wa" href="' + esc(url) + '" target="_blank" rel="noopener" title="WhatsApp de ' + esc(c.nombre) +
                 ': escribirle o llamarlo" aria-label="WhatsApp de ' + esc(c.nombre) + '">' + (a.iconoWhatsapp ? a.iconoWhatsapp() : "") +
@@ -728,95 +926,126 @@
             "</span>";
     }
 
+    // v1.39.0: los de la bahía de esta pestaña (con su turno: 1, 2, 3… en orden de llegada) y los que no están en
+    // ninguna de las dos bahías (salen en las dos pestañas)
+    function deLaVista(lista) {
+        const bahia = lista.filter(function (b) { return b.sitio.k === vista; });
+        bahia.forEach(function (b, i) { b.tv = i + 1; });
+        return { bahia: bahia, fuera: lista.filter(function (b) { return !enBahia(b); }) };
+    }
+
+    function hoyHtml(interno, grande) {
+        const n = vecesHoy(interno, vista);
+        if (n == null) return "";
+        const V = VISTAS[vista];
+        if (grande) return '<span class="cc-sigue-hoy">' + esc(hoyFrase(n, vista)) + " (desde las 12 de la noche)</span>";
+        return '<span class="cc-hoy' + (n ? "" : " cc-hoy-0") + '" title="Veces que salió hoy ' + esc(V.por) + ' (desde las 12 de la noche)">' +
+            n + (n === 1 ? " salida" : " salidas") + " hoy</span>";
+    }
+
+    function pintarTitulos() {
+        const V = VISTAS[vista];
+        const pane = document.getElementById("paneCc");
+        if (pane) pane.setAttribute("data-vista", vista);
+        const t = pane && pane.querySelector(".cc-titulo");
+        if (t) t.textContent = V.titulo;
+        const l = document.getElementById("ccListaTit");
+        if (l) l.textContent = "Lista de la " + V.enLa;
+        estiloBahias();
+    }
+
     function pintar() {
         const pane = document.getElementById("paneCc");
         const r = armarLista();
         if (filasOk) guardarFoto(r.lista);
         if (filasOk) revisarFuera(r.lista);
-        const badge = document.getElementById("tabCcBadge");
-        if (badge && filasOk) badge.textContent = String(r.lista.length);
+        if (filasOk) {
+            Object.keys(VISTAS).forEach(function (k) {     // v1.39.0: cada pestaña cuenta los de su bahía
+                const badge = document.getElementById(VISTAS[k].badge);
+                if (badge) badge.textContent = String(r.lista.filter(function (b) { return b.sitio.k === k; }).length);
+            });
+        }
         if (!pane || !activo) return;
+        hoyMapa = conteoOk ? contarHoy() : null;
+        pintarTitulos();
         const enLista = {};
         r.lista.concat(r.dePaso, r.viejos, r.repetidos).forEach(function (b) { enLista[b.interno] = true; });
         const vienen = despachosOk ? vienenBajando(enLista) : [];
         const sal = despachosOk ? salieron() : [];
-        const sigue = r.lista.find(function (b) { return enBahia(b) && !b.despachado; }) || null;
-        pintarSigue(r.lista, sigue, sal);
-        pintarLista(r, sigue);
+        const v = deLaVista(r.lista);
+        const sigue = v.bahia.find(function (b) { return !b.despachado; }) || null;
+        pintarSigue(v, sigue, sal);
+        pintarLista(r, v, sigue);
         pintarVienen(vienen);
         pintarUltimo(sal);
         pintarPaso(r, sal);
-        pintarCuentas(r.lista.length, vienen.length, sal);
-        pintarMapa(r.lista, vienen, sigue);
+        pintarCuentas(v, vienen.length, sal);
+        pintarMapa(v, vienen, sigue);
         const act = document.getElementById("ccActualizado");
         if (act) act.textContent = "Actualizado " + hora(Date.now());
         preguntarSiToca(r.lista);
     }
 
-    function pintarSigue(lista, p, sal) {
+    function pintarSigue(v, p, sal) {
         const frec = frecuenciaHtml(sal || []);   // v1.39.0
         const el = document.getElementById("ccSigue");
         if (!el) return;
         if (!filasOk) { el.innerHTML = '<div class="cc-sigue-vacio">Cargando la lista…</div>'; return; }
-        if (!lista.length) { el.innerHTML = '<div class="cc-sigue-vacio">No hay buses en la lista del centro comercial.</div>'; return; }
+        const V = VISTAS[vista];
         // los que van antes en la lista pero no están en una bahía (no cuentan para el orden mientras no estén)
         // v1.39.0: comentario apagado (MOSTRAR_COMENTARIOS): ya no se arma
-        const antes = !MOSTRAR_COMENTARIOS ? [] : lista.filter(function (b) { return (!p || b.turno < p.turno) && !enBahia(b) && !b.despachado; });
+        const antes = !MOSTRAR_COMENTARIOS ? [] : v.fuera.filter(function (b) { return (!p || b.turno < p.turno) && !b.despachado; });
         const ojo = antes.length ? '<div class="cc-sigue-ojo">Antes en la lista, pero fuera de las bahías: ' + antes.map(function (b) {
             return "<b>" + esc(b.interno) + "</b> (" + esc(b.turno) + ".º, " + esc(textoDonde(b)) +
                 (b.fueraMin != null && b.fueraMin >= 1 ? ", lleva " + esc(textoMin(b.fueraMin)) + " fuera" : "") + ")";
         }).join(" · ") + ". Si llega a una bahía, sale primero.</div>" : "";
         if (!p) {
             el.innerHTML = '<div class="cc-sigue cc-sigue-aviso"><span class="cc-sigue-lbl">Sigue</span>' +
-                '<span class="cc-sigue-nadie">Nadie está en las bahías ahora.</span>' +
+                '<span class="cc-sigue-nadie">Nadie está esperando en la ' + esc(V.enLa) + " ahora.</span>" +
                 (frec ? '<span class="cc-sigue-frec">' + frec + "</span>" : "") + "</div>" + ojo;
             return;
         }
-        const despues = lista.filter(function (b) { return b.turno > p.turno && !b.despachado; }).slice(0, 3)
+        const despues = v.bahia.filter(function (b) { return b.tv > p.tv && !b.despachado; }).slice(0, 3)
             .map(function (b) { return "<b>" + esc(b.interno) + "</b>"; }).join(" · ");
-        const sale = SALE_CON[p.sitio.k];
+        const sale = SALE_CON[vista];
         const boton = puedeDespachar()
             ? '<button type="button" class="btn btn-primary cc-btn-despachar-grande" data-despachar="' + esc(p.interno) + '">' +
-              "Despachar el " + esc(p.interno) + '<small>sale con ' + esc(sale) + " · " + esc(nombreIt(sale) || "al aeropuerto") + "</small></button>"
+              "Despachar el " + esc(p.interno) + '<small>sale con ' + esc(nombreIt(sale)) + "</small></button>"
             : "";
         el.innerHTML =
             '<div class="cc-sigue">' +
             '<span class="cc-sigue-lbl">Sigue</span>' +
             '<span class="cc-sigue-bus">' + esc(p.interno) + "</span>" +
             '<span class="cc-sigue-info">' + chipSitio(p.sitio, p.pos) +
-            '<span class="cc-sigue-espera">' + esc(p.turno) + ".º en la lista · llegó " + esc(hora(p.llego)) +
+            '<span class="cc-sigue-espera">' + esc(p.tv) + ".º en la bahía · llegó " + esc(hora(p.llego)) +
             " · lleva " + esc(textoMin(minutos(p.llego))) + "</span>" +
             (p.bahiaDesde ? '<span class="cc-sigue-bahia">' + esc(enBahiaTxt(p)) + "</span>" : "") +
             conductorHtml(p.interno, true) +
+            hoyHtml(p.interno, true) +
             (despues ? '<span class="cc-sigue-despues">Después: ' + despues + "</span>" : "") +
             (frec ? '<span class="cc-sigue-frec">' + frec + "</span>" : "") +
             "</span>" + boton +
             "</div>" + ojo;
     }
 
-    function pintarLista(r, sigue) {
+    function pintarLista(r, v, sigue) {
         const el = document.getElementById("ccLista");
         if (!el) return;
         if (!filasOk) { el.innerHTML = '<div class="loading">Cargando…</div>'; return; }
         let h = "";
-        if (!r.lista.length) {
-            h += '<div class="cc-vacio">Nadie esperando.</div>';
-        } else {
+        {
             const puede = puedeDespachar();
-            // v1.39.0: separados por bahía; las dos bahías se ven siempre (aunque estén vacías) y, aparte, los que
-            // todavía no llegan a una. El turno es uno solo: el número es el puesto en la lista.
-            const grupos = BAHIAS.map(function (g) {
-                return { k: g.k, titulo: g.titulo, it: SALE_CON[g.k], buses: r.lista.filter(function (b) { return b.sitio.k === g.k; }) };
-            });
-            const sinBahia = r.lista.filter(function (b) { return !enBahia(b); });
-            if (sinBahia.length) grupos.push({ k: "fuera", titulo: "Todavía no están en una bahía", it: "", buses: sinBahia });
+            // v1.39.0 (tarde): cada pestaña con SU bahía (se ve siempre, aunque esté vacía), con su turno, y aparte los que
+            // todavía no llegan a ninguna de las dos (esos salen en las dos pestañas, sin turno)
+            const grupos = [{ k: vista, titulo: VISTAS[vista].bahia, it: SALE_CON[vista], buses: v.bahia }];
+            if (v.fuera.length) grupos.push({ k: "fuera", titulo: "Todavía no están en una bahía", it: "", buses: v.fuera });
             h += '<table class="cc-tabla"><thead><tr><th>Turno</th><th>Bus</th><th>Llegó</th><th>Espera</th><th>Dónde está</th><th></th></tr></thead>';
             grupos.forEach(function (g) {
                 const n = g.buses.length;
                 h += '<tbody class="cc-grupo-' + g.k + '"><tr class="cc-grupo"><td colspan="6">' +
                     '<span class="cc-grupo-tit">' + esc(g.titulo) + "</span>" +
                     '<span class="cc-grupo-n">' + n + (n === 1 ? " bus" : " buses") + "</span>" +
-                    (g.it ? '<span class="cc-grupo-it">salen con <b>' + esc(g.it) + "</b> · " + esc(nombreIt(g.it)) + "</span>" : "") +
+                    (g.it ? '<span class="cc-grupo-it">salen con <b>' + esc(nombreIt(g.it)) + "</b></span>" : "") +
                     "</td></tr>";
                 if (!n) h += '<tr class="cc-grupo-vacio"><td colspan="6">Nadie en esta bahía.</td></tr>';
                 g.buses.forEach(function (b) { h += filaBus(b, sigue, puede); });
@@ -833,7 +1062,7 @@
                 const clase = b.despachado ? "cc-fila-salio" : (enBahia(b) ? "" : "cc-fila-fuera") + (b === sigue ? " cc-fila-sigue" : "");
                 let acc = "";
                 if (b.despachado) {
-                    acc = '<span class="cc-ya-salio">Despachado ' + esc(hora(b.despachado.t)) + " con " + esc(b.despachado.it) +
+                    acc = '<span class="cc-ya-salio">Despachado ' + esc(hora(b.despachado.t)) + " con " + esc(b.despachado.nombre || nombreIt(b.despachado.it)) +
                         " · " + esc(haceTxt(b.despachado.t)) + "</span>";
                 } else {
                     if (puede) {
@@ -844,14 +1073,14 @@
                         '" title="Sacar de la lista">Sacar</button>';
                 }
                 return '<tr data-bus="' + esc(b.interno) + '"' + (clase.trim() ? ' class="' + clase.trim() + '"' : "") + ">" +
-                    '<td class="cc-turno">' + esc(b.turno) + "</td>" +
+                    '<td class="cc-turno">' + (b.sitio.k === vista ? esc(b.tv) : "—") + "</td>" +
                     '<td class="cc-bus"><span class="cc-bus-num">' + esc(b.interno) + "</span>" + (b.aMano ? ' <span class="cc-amano">a mano</span>' : "") +
-                    conductorHtml(b.interno, false) + "</td>" +
+                    hoyHtml(b.interno, false) + conductorHtml(b.interno, false) + "</td>" +
                     "<td>" + esc(hora(b.llego)) + "</td>" +
                     '<td class="cc-espera">' + esc(textoMin(minutos(b.llego))) + "</td>" +
                     "<td>" + chipSitio(b.sitio, b.pos) +
                     (b.bahiaDesde && !b.despachado ? '<span class="cc-en-bahia">' + esc(enBahiaTxt(b)) + "</span>" : "") +
-                    (SALE_CON[b.sitio.k] && !b.despachado ? '<span class="cc-sale-con">sale con ' + esc(SALE_CON[b.sitio.k]) + "</span>" : "") +
+                    (SALE_CON[b.sitio.k] && !b.despachado ? '<span class="cc-sale-con">sale con ' + esc(nombreIt(SALE_CON[b.sitio.k])) + "</span>" : "") +
                     (b.fueraMin >= PREGUNTAR_MIN ? '<span class="cc-fuera-min">' + esc(textoMin(b.fueraMin)) + " fuera de las bahías</span>" : "") +
                     "</td>" +
                     '<td class="cc-acc">' + acc + "</td></tr>";
@@ -893,7 +1122,7 @@
         el.innerHTML = '<ul class="cc-items">' + v.map(function (x) {
             const donde = x.pos ? (x.falta < LEJOS_M ? "ya está llegando" : "le faltan " + distTxt(x.falta)) : "sin GPS";
             return '<li><span class="cc-item-bus">' + esc(x.interno) + '</span><span class="cc-item-txt">salió del aeropuerto ' +
-                esc(hora(x.salio)) + " con " + esc(x.it) + " · hace " + esc(textoMin(minutos(x.salio))) +
+                esc(hora(x.salio)) + " con " + esc(x.nombre || nombreIt(x.it)) + " · hace " + esc(textoMin(minutos(x.salio))) +
                 '</span><span class="cc-item-extra">' + esc(donde) + "</span></li>";
         }).join("") + "</ul>";
     }
@@ -914,7 +1143,7 @@
     }
 
     function salioTxt(x) {
-        return "con <b>" + esc(x.it) + "</b>" + (SALE_POR[x.it] ? " por " + esc(SALE_POR[x.it]) : "");
+        return "con <b>" + esc(x.nombre || nombreIt(x.it)) + "</b>" + (SALE_POR[x.it] ? " por " + esc(SALE_POR[x.it]) : "");
     }
 
     // ¿salió en orden? (solo se sabe si esta pantalla estaba abierta cuando salió)
@@ -937,7 +1166,7 @@
         if (!despachosOk) { el.innerHTML = '<div class="cc-ultimo cc-ultimo-vacio">Cargando los despachos…</div>'; return; }
         if (!sal.length) {
             el.innerHTML = '<div class="cc-ultimo cc-ultimo-vacio"><span class="cc-ultimo-lbl">Último que salió</span>' +
-                "Nadie ha salido de aquí en las últimas " + SALIERON_H + " horas.</div>";
+                "Nadie ha salido " + esc(VISTAS[vista].de) + " en las últimas " + SALIERON_H + " horas.</div>";
             return;
         }
         const x = sal[0], esp = esperoTxt(x);
@@ -964,18 +1193,20 @@
         // llegadas: los que están en la lista (el añadido a mano sale como "añadido" si se pudieron leer los cambios)
         r.lista.forEach(function (b) {
             vistos[claveBus(b)] = true;
+            if (enBahia(b) && b.sitio.k !== vista) return;      // v1.39.0: el de la otra bahía sale en la otra pestaña
             if (b.aMano && cambiosCcOk) return;
             if (b.llego && b.llego >= desde) ev.push({ t: b.llego, k: "llega", b: b });
         });
-        // y los que ya se fueron, si esta pantalla los vio en la lista
-        historial.forEach(function (h) {
-            h.buses.forEach(function (x) {
+        // y los que ya se fueron, si esta pantalla los vio en la lista (con la bahía de la última vez que los vio)
+        for (let i = historial.length - 1; i >= 0; i--) {
+            historial[i].buses.forEach(function (x) {
                 const k = claveBus(x);
                 if (vistos[k] || !x.llego || x.llego < desde) return;
                 vistos[k] = true;
+                if ((x.sitio === "cc" || x.sitio === "alm") && x.sitio !== vista) return;
                 ev.push({ t: x.llego, k: "llega", b: { interno: x.interno, llego: x.llego }, ido: true });
             });
-        });
+        }
         cambiosCc.forEach(function (c) {
             const t = ms(c.hora);
             if (!t || t < desde || (c.tipo === "sacado" && c.movido)) return;      // el cambio de puesto sale en su "añadido"
@@ -998,7 +1229,8 @@
             num = b.interno;
             if (e.ido) txt = "a la lista";
             else if (b.despachado) txt = "a la lista · ya lo despacharon";
-            else txt = "a la lista · va <b>" + esc(b.turno) + ".º</b>" + (b.aMano ? " (a mano)" : "");
+            else if (b.sitio && b.sitio.k === vista) txt = "a la lista · va <b>" + esc(b.tv) + ".º</b> en la bahía" + (b.aMano ? " (a mano)" : "");
+            else txt = "a la lista · todavía no está en una bahía" + (b.aMano ? " (a mano)" : "");
         } else {
             const c = e.c, saca = e.k === "saca";
             num = bus(c.interno);
@@ -1029,13 +1261,17 @@
         el.innerHTML = '<ol class="cc-paso">' + ev.map(filaPaso).join("") + "</ol>";
     }
 
-    function pintarCuentas(n, vienen, sal) {
+    function pintarCuentas(v, vienen, sal) {
         const el = document.getElementById("ccCuentas");
         if (!el) return;
         const ok = sal.filter(function (x) { return x.ev && x.ev.res === "orden"; }).length;
         const mal = sal.filter(function (x) { return x.ev && x.ev.res === "salto"; }).length;
+        let hoy = null;
+        if (hoyMapa && hoyMapa[vista]) hoy = Object.keys(hoyMapa[vista]).reduce(function (s, k) { return s + hoyMapa[vista][k]; }, 0);
         el.innerHTML =
-            '<span class="cc-cuenta"><b>' + n + "</b> en la lista</span>" +
+            '<span class="cc-cuenta"><b>' + v.bahia.length + "</b> en la bahía</span>" +
+            (v.fuera.length ? '<span class="cc-cuenta"><b>' + v.fuera.length + "</b> todavía sin bahía</span>" : "") +
+            (hoy != null ? '<span class="cc-cuenta" title="Desde las 12 de la noche"><b>' + hoy + "</b> salidas hoy</span>" : "") +
             '<span class="cc-cuenta"><b>' + (despachosOk ? vienen : "…") + "</b> vienen bajando</span>" +
             '<span class="cc-cuenta"><b>' + (despachosOk ? sal.length : "…") + "</b> salieron (" + SALIERON_H + " h)</span>" +
             (ok || mal ? '<span class="cc-cuenta"><span class="cc-ok">✓ ' + ok + '</span> · <span class="cc-mal">✗ ' + mal + "</span></span>" : "");
@@ -1047,10 +1283,10 @@
         if (!el || typeof L === "undefined" || mapa) return;
         mapa = L.map(el, { zoomControl: true, attributionControl: false }).setView([6.2368, -75.5702], 16);
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(mapa);
-        L.polygon(BAHIA_CC, { color: "#059669", weight: 2, fillOpacity: 0.12 }).addTo(mapa)
-            .bindTooltip("Bahía del CC (sale el 4504)", { direction: "top" });
-        L.polygon(BAHIA_ALM, { color: "#4f46e5", weight: 2, fillOpacity: 0.12 }).addTo(mapa)
-            .bindTooltip("Bahía de Almacentro (sale el 4505)", { direction: "top" });
+        polyCc = L.polygon(BAHIA_CC, { color: "#059669", weight: 2, fillOpacity: 0.12 }).addTo(mapa)
+            .bindTooltip("Bahía del centro comercial (sale con " + nombreIt("4504") + ")", { direction: "top" });
+        polyAlm = L.polygon(BAHIA_ALM, { color: "#4f46e5", weight: 2, fillOpacity: 0.12 }).addTo(mapa)
+            .bindTooltip("Bahía de Almacentro (sale con " + nombreIt("4505") + ")", { direction: "top" });
         L.circleMarker(GLORIETA, { radius: 5, color: "#475467", weight: 2, fillOpacity: 0.6 }).addTo(mapa)
             .bindTooltip("Glorieta de San Diego (aquí llegan)", { direction: "top" });
         L.circleMarker(EXPOSICIONES, { radius: 5, color: "#d97706", weight: 2, fillOpacity: 0.6 }).addTo(mapa)
@@ -1058,16 +1294,26 @@
         capaBuses = L.layerGroup().addTo(mapa);
     }
 
-    function pintarMapa(lista, vienen, sigue) {
+    // v1.39.0: la bahía de la pestaña va resaltada; la otra, con raya punteada
+    function estiloBahias() {
+        if (!polyCc || !polyAlm) return;
+        const activa = { weight: 3, fillOpacity: 0.2, dashArray: null };
+        const otra = { weight: 1.5, fillOpacity: 0.04, dashArray: "5 5" };
+        polyCc.setStyle(vista === "cc" ? activa : otra);
+        polyAlm.setStyle(vista === "alm" ? activa : otra);
+    }
+
+    function pintarMapa(v, vienen, sigue) {
         if (!mapa || !capaBuses) return;
         capaBuses.clearLayers();
-        lista.forEach(function (b) {
+        v.bahia.concat(v.fuera).forEach(function (b) {
             if (!b.pos) return;
             const primero = b === sigue;
             L.circleMarker([b.pos.lat, b.pos.lon], {
                 radius: primero ? 9 : 7, color: "#fff", weight: 2, fillOpacity: 1,
                 fillColor: primero ? "#059669" : "#4f46e5",
-            }).addTo(capaBuses).bindTooltip(b.turno + ".º " + b.interno, { permanent: true, direction: "right", offset: [8, 0], className: "cc-tip" });
+            }).addTo(capaBuses).bindTooltip((b.sitio.k === vista ? b.tv + ".º " : "") + b.interno,
+                { permanent: true, direction: "right", offset: [8, 0], className: "cc-tip" });
         });
         vienen.forEach(function (x) {
             if (!x.pos || x.falta > 2500) return;
@@ -1112,8 +1358,9 @@
 
     function abrirSacar(interno, motivoSugerido, notaSugerida) {
         const v = ventana(
-            "<h3>Sacar el " + esc(interno) + " de la lista del centro comercial</h3>" +
-            '<p class="cc-ventana-ayuda">Sale de la lista para todos (también en el portal del conductor). Si vuelve a llegar, entra de último.</p>' +
+            "<h3>Sacar el " + esc(interno) + " de la lista</h3>" +
+            '<p class="cc-ventana-ayuda">La lista es una sola para el centro comercial y Almacentro. Sale de la lista para todos ' +
+            "(también en el portal del conductor). Si vuelve a llegar, entra de último.</p>" +
             '<label>Motivo<select id="ccMotivo">' + opciones(MOTIVOS_SACAR) + "</select></label>" +
             '<label>Escriba por qué (el conductor lo va a ver)<textarea id="ccNota" maxlength="300" rows="2"></textarea></label>' +
             '<div id="ccVentanaError" class="cc-ventana-error" hidden></div>' +
@@ -1130,7 +1377,7 @@
             const { error } = await app().client.rpc("fila_sacar", { p_interno: interno, p_punto: PUNTO, p_motivo: motivo, p_nota: nota });
             if (error) { this.disabled = false; return errorVentana(error.message || "No se pudo sacar."); }
             cerrarVentana();
-            app().toast("success", "El " + interno + " salió de la lista del centro comercial.");
+            app().toast("success", "El " + interno + " salió de la lista.");
             cargarLista();
             cargarCambiosCc(true);
         };
@@ -1159,7 +1406,7 @@
 
     function textoChip(x) {
         if (x.enLista && x.enLista.despachado) return "ya despachado";
-        if (x.enLista) return "en la lista " + x.enLista.turno + ".º";
+        if (x.enLista) return "en la lista" + (x.enLista.sitio.k === "cc" ? " · bahía CC" : x.enLista.sitio.k === "alm" ? " · bahía Almac." : "");
         if (x.dePaso) return "de paso";
         if (x.sitio.k === "cc") return "bahía CC";
         if (x.sitio.k === "alm") return "bahía Almac.";
@@ -1183,7 +1430,7 @@
         const info = v.querySelector("#ccBusInfo");
         const x = buses.find(function (y) { return y.interno === q; });
         let t = "";
-        if (x && x.enLista) t = "El " + x.interno + " ya está en la lista (" + x.enLista.turno + ".º): se cambia al puesto que escoja.";
+        if (x && x.enLista) t = "El " + x.interno + " ya está en la lista: se cambia al puesto que escoja.";
         else if (x) t = "El " + x.interno + ": " + (x.sitio.k === "cc" || x.sitio.k === "alm" ? SITIO[x.sitio.k].txt.toLowerCase()
             : x.sitio.k === "sin" ? "sin GPS reciente" : textoDonde({ sitio: x.sitio })) + ".";
         info.textContent = t;
@@ -1193,8 +1440,9 @@
     function abrirAnadir() {
         const buses = busesParaEscoger();
         const v = ventana(
-            "<h3>Añadir un bus a la lista del centro comercial</h3>" +
-            '<p class="cc-ventana-ayuda">Toque el bus (están los ' + (buses.length || 51) + ") o escriba el número. " +
+            "<h3>Añadir un bus a la lista</h3>" +
+            '<p class="cc-ventana-ayuda">La lista es una sola para el centro comercial y Almacentro: el bus sale en la pestaña de la ' +
+            "bahía donde esté. Toque el bus (están los " + (buses.length || 51) + ") o escriba el número. " +
             "Si el bus ya está en la lista, se cambia de puesto. Entra en menos de un minuto.</p>" +
             '<label>Número del bus<input id="ccBus" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="Escriba para buscar"></label>' +
             '<div id="ccBusesTodos" class="cc-buses-todos" aria-label="Todos los buses"></div>' +
@@ -1245,7 +1493,11 @@
     }
 
     // ---------------------------------------------------------------- lo que llama main.js
-    function mostrar() {
+    function mostrar(pestana) {
+        if (pestana === "cc" || pestana === "alm") {      // v1.39.0: Centro comercial o Almacentro (el mismo panel)
+            if (pestana !== vista) cerrarVentana();
+            vista = pestana;
+        }
         const primera = !activo;
         activo = true;
         crearMapa();
@@ -1258,7 +1510,7 @@
             timerDesp = setInterval(function () {
                 const a = app();
                 if (!activo || !navigator.onLine || document.visibilityState !== "visible") return;
-                if (a && a.pestana() === "cc") cargarDespachos();
+                if (a && esPestana(a.pestana())) cargarDespachos();
                 pintar();
             }, ACTIVO_CADA_MS);
         }
