@@ -257,6 +257,12 @@
         flota: function () { return internosFlota; },   // v1.37.0: mid -> interno de los 51 buses (Añadir del CC)
         // v1.37.0: la pestaña Centro comercial despacha con la misma ventana de "Asignar" (4504 / 4505)
         despachar: function (row, opciones) { openAssignModal(row, opciones); },
+        // v1.39.0: el WhatsApp del conductor (celulares del comprobante del biométrico)
+        cedulaDeDrId: function (drId) { return cedulaDeDrId(drId); },
+        celularesDe: function (cedulas) { return celularesDe(cedulas); },
+        enlaceWhatsapp: function (cel) { return enlaceWhatsapp(cel); },
+        iconoWhatsapp: function () { return ICONO_WA; },
+        asegurarConductores: function () { return conductores.length || GESTOR ? Promise.resolve() : cargarConductores(); },
     };
 
     function textoMotivo(lista, codigo) {
@@ -1807,10 +1813,20 @@
         const volver = document.getElementById("assignUsarSonar");
         if (volver) volver.hidden = true;
         pintarNotaBio(nota, { tipo: "cargando", texto: "Biométrico: consultando quién va en el bus…" });
+        pintarWaAsignar(null);   // v1.39.0
         consultarConductorDelBus(row.interno).then(function (res) {
             const modal = document.getElementById("assignModal");
             if (seq !== assignBioSeq || !modal || modal.hidden) return;
             const n = leerConductorDelBus(res);
+            // v1.39.0: el WhatsApp del conductor que dice el biométrico (si su cédula tiene celular)
+            if (n.drId) {
+                const ced = cedulaDeDrId(n.drId), quienWa = conductorPorDrId(n.drId);
+                if (ced) celularesDe([ced]).then(function (m) {
+                    const modal2 = document.getElementById("assignModal");
+                    if (seq !== assignBioSeq || !modal2 || modal2.hidden) return;
+                    pintarWaAsignar(m[ced] ? { cel: m[ced], nombre: quienWa ? quienWa.nombre : n.nombre } : null);
+                });
+            }
             if (n.drId && n.drId === drvSonar) {
                 n.texto += " Es el mismo que tiene Sonar.";
             } else if (n.drId && assignConfirmando) {
@@ -1899,6 +1915,80 @@
     // no la cédula, aunque se le parezca: el 735 sale con 61254297 y ese es el
     // ID. Con la lista de conductores se traduce a nombre, para que el
     // despachador vea a quién está despachando y no un número pelado.
+    // v1.39.0 (17-dic-2026): el WhatsApp del conductor. Los celulares son los MISMOS a los que el biométrico manda el
+    // comprobante (tabla contactos_whatsapp, por cédula). La cédula sale de la hoja de conductores (dr_id de Sonar).
+    // Solo se piden las cédulas que hacen falta y se guardan 10 min. El enlace abre WhatsApp Web en el computador y
+    // WhatsApp en el celular: ahí se le escribe o se le llama.
+    const CONTACTOS_WA_TABLA = "contactos_whatsapp";
+    const CONTACTOS_WA_MS = 10 * 60000;
+    const contactosWa = {};             // cédula sin ceros adelante -> { cel, en }
+    const ICONO_WA = '<svg class="ico-wa" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>';
+
+    function soloDigitos(x) {
+        return String(x == null ? "" : x).replace(/\D/g, "");
+    }
+
+    function claveCedula(x) {
+        return soloDigitos(x).replace(/^0+/, "");
+    }
+
+    function cedulaDeDrId(drId) {
+        const c = conductorPorDrId(drId);
+        return c ? soloDigitos(c.cedula) : "";
+    }
+
+    // { cédula como llegó -> celular } de las que tienen celular
+    async function celularesDe(cedulas) {
+        const salida = {};
+        if (GESTOR || !Array.isArray(cedulas)) return salida;
+        const ahora = Date.now();
+        const faltan = [];
+        cedulas.forEach(function (c) {
+            const k = claveCedula(c);
+            if (!k || faltan.indexOf(k) >= 0) return;
+            if (!(contactosWa[k] && ahora - contactosWa[k].en < CONTACTOS_WA_MS)) faltan.push(k);
+        });
+        if (faltan.length) {
+            // la cédula puede venir con o sin ceros adelante: se pregunta por las dos formas
+            const variantes = [];
+            faltan.forEach(function (k) { variantes.push(k); variantes.push("0" + k); variantes.push("00" + k); });
+            try {
+                const { data, error } = await client.from(CONTACTOS_WA_TABLA).select("dni,celular").in("dni", variantes);
+                if (!error) {
+                    faltan.forEach(function (k) { contactosWa[k] = { cel: "", en: ahora }; });
+                    (data || []).forEach(function (r) {
+                        const k = claveCedula(r.dni), cel = soloDigitos(r.celular);
+                        if (k && cel.length >= 10) contactosWa[k] = { cel: cel, en: ahora };
+                    });
+                }
+            } catch (_) { /* sin conexión: se vuelve a intentar la próxima vez */ }
+        }
+        cedulas.forEach(function (c) {
+            const k = claveCedula(c);
+            if (k && contactosWa[k] && contactosWa[k].cel) salida[c] = contactosWa[k].cel;
+        });
+        return salida;
+    }
+
+    function enlaceWhatsapp(cel) {
+        let n = soloDigitos(cel);
+        if (n.length === 10) n = "57" + n;
+        if (n.length < 11) return "";
+        const esCelular = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+        return esCelular ? "https://wa.me/" + n : "https://web.whatsapp.com/send?phone=" + n;
+    }
+
+    // en la ventana Asignar: el WhatsApp del conductor que dice el biométrico
+    function pintarWaAsignar(x) {
+        const el = document.getElementById("assignWa");
+        if (!el) return;
+        const url = x && x.cel ? enlaceWhatsapp(x.cel) : "";
+        if (!url) { el.hidden = true; el.innerHTML = ""; return; }
+        el.innerHTML = '<a class="wa-link" href="' + escapeHtml(url) + '" target="_blank" rel="noopener">' + ICONO_WA +
+            "<span>WhatsApp de " + escapeHtml(x.nombre || "el conductor") + "</span></a>";
+        el.hidden = false;
+    }
+
     function conductorPorDrId(drId) {
         const d = String(drId == null ? "" : drId).trim();
         if (!d) return null;

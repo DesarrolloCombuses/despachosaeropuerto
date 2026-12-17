@@ -23,6 +23,8 @@
    v1.39.0 (17-dic-2026): la lista separada por bahía (bahía del centro comercial / bahía de Almacentro / todavía no
    están en una bahía), con un solo turno para las dos; los comentarios de la lista apagados (MOSTRAR_COMENTARIOS);
    y con qué itinerario sale cada uno, con la opción de escoger otro, solo de subida (hacia el aeropuerto).
+   También: cuánto lleva cada bus EN la bahía (tabla bahia_desde, SQL v24), a qué hora salió el despachado y hace
+   cuánto (frecuencia de 15 min), y el conductor del biométrico con su WhatsApp.
 
    No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
    pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
@@ -75,6 +77,12 @@
     // v1.39.0: los comentarios de la lista (de paso hacia Nutibara, renglones viejos del programa, "antes en la lista,
     // pero fuera de las bahías") quedan apagados: ni se arman ni se ven. Con true vuelven como estaban.
     const MOSTRAR_COMENTARIOS = false;
+    // v1.39.0: cuánto lleva cada bus en la bahía (bahia_desde: la base la llena cada 30 s con el GPS, SQL v24),
+    // la frecuencia de salida y el conductor del biométrico con su WhatsApp
+    const FRECUENCIA_MIN = 15;              // sale un bus cada 15 min
+    const BAHIAS_CADA_MS = 20000;
+    const BAHIA_VISTO_MS = 5 * 60000;       // si la base no lo ha visto en la bahía hace más de esto, no se dice el tiempo
+    const CONDUCTORES_CADA_MS = 60000;
     const MOTIVOS_SALTO = [
         ["sin_conductor", "El de adelante no tiene conductor"],
         ["no_sale", "El de adelante no va a salir (fin de turno, descanso)"],
@@ -128,6 +136,12 @@
     let cambiosCcOk = false;
     let cambiosCcNo = false;     // la base no tiene la función: no se vuelve a pedir
     let cambiosCcUltima = 0;
+    let bahiaDesde = {};         // v1.39.0: mid -> { bahia, desde, visto } (tabla bahia_desde)
+    let bahiasNo = false;        // la base no tiene la tabla (falta el SQL v24): no se vuelve a pedir
+    let bahiasUltima = 0;
+    let conductoresBus = {};     // v1.39.0: interno -> { nombre, drId, segun, desde, cel } (biométrico)
+    let conductoresUltima = 0;
+    let pidiendoCond = false;
 
     function app() { return window.AeroApp || null; }
 
@@ -243,6 +257,9 @@
                         aMano: r.llegada_tipo === "a_mano", turnoPrograma: r.pos,
                         vehicleId: r.vehicle_id || r.mid, driver: r.driver_id || "" };
             b.despachado = yaDespachado(b);
+            // v1.39.0: desde qué hora está en la bahía donde lo ve el GPS (si la base lo vio ahí hace poco)
+            const bd = r.mid ? bahiaDesde[String(r.mid)] : null;
+            b.bahiaDesde = bd && bd.bahia === b.sitio.k && bd.desde && bd.visto && ahora - bd.visto < BAHIA_VISTO_MS ? bd.desde : null;
             b.doble = !!conGps[b.interno] && !pos;
             b.gpsViejo = !pos && hayFlota && !!r.mid && !flota[r.mid];
             if (b.doble || b.gpsViejo) repetidos.push(b);
@@ -568,6 +585,59 @@
             pidiendoDesp = false;
         }
         cargarCambiosCc();
+        cargarBahias();          // v1.39.0
+        cargarConductoresCc();   // v1.39.0
+    }
+
+    // v1.39.0: desde qué hora está cada bus en su bahía (SQL v24: la base lo anota cada 30 s con el GPS)
+    async function cargarBahias() {
+        const a = app();
+        if (!a || !activo || bahiasNo || Date.now() - bahiasUltima < BAHIAS_CADA_MS - 2000) return;
+        bahiasUltima = Date.now();
+        try {
+            const { data, error } = await a.client.from("bahia_desde").select("mid,bahia,desde,visto");
+            if (error) throw error;
+            const m = {};
+            (data || []).forEach(function (r) { m[String(r.mid)] = { bahia: r.bahia, desde: ms(r.desde), visto: ms(r.visto) }; });
+            bahiaDesde = m;
+            pintar();
+        } catch (e) {
+            const t = String((e && (e.code || "")) + " " + (e && e.message || ""));
+            if (/PGRST205|42P01|does not exist|Could not find the table/i.test(t)) bahiasNo = true;
+            console.warn("[CC] bahías:", e && e.message);
+        }
+    }
+
+    // v1.39.0: el conductor de cada bus según el biométrico (conductor_del_bus, la misma consulta de la ventana Asignar)
+    // y su WhatsApp (los celulares del comprobante del biométrico). Una vez por minuto con la pestaña abierta.
+    async function cargarConductoresCc() {
+        const a = app();
+        if (!a || !activo || pidiendoCond || (a.gestor && a.gestor()) || !a.cedulaDeDrId) return;
+        if (Date.now() - conductoresUltima < CONDUCTORES_CADA_MS) return;
+        pidiendoCond = true;
+        conductoresUltima = Date.now();
+        try {
+            await a.asegurarConductores();
+            const { data, error } = await a.client.rpc("conductor_del_bus", {});
+            if (error) throw error;
+            const m = {}, ceds = [];
+            (data || []).forEach(function (r) {
+                const k = bus(r.interno);
+                if (!k) return;
+                const drId = String(r.dr_id || "").trim();
+                const ced = drId ? a.cedulaDeDrId(drId) : "";
+                m[k] = { nombre: String(r.nombre || "").trim(), drId: drId, segun: r.segun || "", desde: r.desde, ced: ced, cel: "" };
+                if (ced) ceds.push(ced);
+            });
+            const cels = ceds.length ? await a.celularesDe(ceds) : {};
+            Object.keys(m).forEach(function (k) { if (m[k].ced && cels[m[k].ced]) m[k].cel = cels[m[k].ced]; });
+            conductoresBus = m;
+            pintar();
+        } catch (e) {
+            console.warn("[CC] conductores:", e && e.message);
+        } finally {
+            pidiendoCond = false;
+        }
     }
 
     // v1.38.0: lo que sacaron y añadieron a mano en la lista del CC (SQL v23), para "Lo que pasó"
@@ -621,6 +691,43 @@
         });
     }
 
+    // ---------------------------------------------------------------- v1.39.0: tiempo en la bahía, frecuencia, conductor
+    function horaCorta(ts) {
+        const m = String(ts || "").match(/(\d{2}:\d{2})/);
+        return m ? m[1] : "";
+    }
+
+    function enBahiaTxt(b) {
+        if (!b.bahiaDesde) return "";
+        const m = minutos(b.bahiaDesde);
+        return (m < 1 ? "acaba de llegar a la bahía" : "lleva " + textoMin(m) + " en la bahía") + " (desde " + hora(b.bahiaDesde) + ")";
+    }
+
+    function frecuenciaHtml(sal) {
+        if (!despachosOk || !sal.length) return "";
+        const m = minutos(sal[0].t);
+        const falta = FRECUENCIA_MIN - m;
+        return '<span class="cc-frec ' + (falta > 0 ? "cc-frec-espera" : "cc-frec-ya") + '">' +
+            "Frecuencia " + FRECUENCIA_MIN + " min: el último (" + esc(sal[0].interno) + ") salió " + esc(haceTxt(sal[0].t)) +
+            (falta > 0 ? " · faltan " + falta + " min" : " · ya se cumplieron los " + FRECUENCIA_MIN + " min") + "</span>";
+    }
+
+    function conductorHtml(interno, grande) {
+        const c = conductoresBus[interno];
+        if (!c || !c.nombre) return "";
+        const a = app();
+        const url = c.cel && a && a.enlaceWhatsapp ? a.enlaceWhatsapp(c.cel) : "";
+        const marca = c.segun === "marca" ? (horaCorta(c.desde) ? "marcó " + horaCorta(c.desde) : "marcó entrada")
+            : c.segun === "programacion" ? "programado, sin marcar" : "";
+        return '<span class="cc-cond' + (grande ? " cc-cond-grande" : "") + '">' +
+            '<span class="cc-cond-nombre">' + esc(c.nombre) + "</span>" +
+            (marca ? '<span class="cc-cond-marca">' + esc(marca) + "</span>" : "") +
+            (url ? '<a class="cc-wa" href="' + esc(url) + '" target="_blank" rel="noopener" title="WhatsApp de ' + esc(c.nombre) +
+                ': escribirle o llamarlo" aria-label="WhatsApp de ' + esc(c.nombre) + '">' + (a.iconoWhatsapp ? a.iconoWhatsapp() : "") +
+                (grande ? "<span>WhatsApp</span>" : "") + "</a>" : "") +
+            "</span>";
+    }
+
     function pintar() {
         const pane = document.getElementById("paneCc");
         const r = armarLista();
@@ -634,7 +741,7 @@
         const vienen = despachosOk ? vienenBajando(enLista) : [];
         const sal = despachosOk ? salieron() : [];
         const sigue = r.lista.find(function (b) { return enBahia(b) && !b.despachado; }) || null;
-        pintarSigue(r.lista, sigue);
+        pintarSigue(r.lista, sigue, sal);
         pintarLista(r, sigue);
         pintarVienen(vienen);
         pintarUltimo(sal);
@@ -646,7 +753,8 @@
         preguntarSiToca(r.lista);
     }
 
-    function pintarSigue(lista, p) {
+    function pintarSigue(lista, p, sal) {
+        const frec = frecuenciaHtml(sal || []);   // v1.39.0
         const el = document.getElementById("ccSigue");
         if (!el) return;
         if (!filasOk) { el.innerHTML = '<div class="cc-sigue-vacio">Cargando la lista…</div>'; return; }
@@ -660,7 +768,8 @@
         }).join(" · ") + ". Si llega a una bahía, sale primero.</div>" : "";
         if (!p) {
             el.innerHTML = '<div class="cc-sigue cc-sigue-aviso"><span class="cc-sigue-lbl">Sigue</span>' +
-                '<span class="cc-sigue-nadie">Nadie está en las bahías ahora.</span></div>' + ojo;
+                '<span class="cc-sigue-nadie">Nadie está en las bahías ahora.</span>' +
+                (frec ? '<span class="cc-sigue-frec">' + frec + "</span>" : "") + "</div>" + ojo;
             return;
         }
         const despues = lista.filter(function (b) { return b.turno > p.turno && !b.despachado; }).slice(0, 3)
@@ -677,7 +786,10 @@
             '<span class="cc-sigue-info">' + chipSitio(p.sitio, p.pos) +
             '<span class="cc-sigue-espera">' + esc(p.turno) + ".º en la lista · llegó " + esc(hora(p.llego)) +
             " · lleva " + esc(textoMin(minutos(p.llego))) + "</span>" +
+            (p.bahiaDesde ? '<span class="cc-sigue-bahia">' + esc(enBahiaTxt(p)) + "</span>" : "") +
+            conductorHtml(p.interno, true) +
             (despues ? '<span class="cc-sigue-despues">Después: ' + despues + "</span>" : "") +
+            (frec ? '<span class="cc-sigue-frec">' + frec + "</span>" : "") +
             "</span>" + boton +
             "</div>" + ojo;
     }
@@ -721,7 +833,8 @@
                 const clase = b.despachado ? "cc-fila-salio" : (enBahia(b) ? "" : "cc-fila-fuera") + (b === sigue ? " cc-fila-sigue" : "");
                 let acc = "";
                 if (b.despachado) {
-                    acc = '<span class="cc-ya-salio">Despachado ' + esc(hora(b.despachado.t)) + " con " + esc(b.despachado.it) + "</span>";
+                    acc = '<span class="cc-ya-salio">Despachado ' + esc(hora(b.despachado.t)) + " con " + esc(b.despachado.it) +
+                        " · " + esc(haceTxt(b.despachado.t)) + "</span>";
                 } else {
                     if (puede) {
                         acc += '<button type="button" class="' + (enBahia(b) ? "cc-btn-despachar" : "cc-btn-despachar cc-btn-despachar-2") +
@@ -732,10 +845,12 @@
                 }
                 return '<tr data-bus="' + esc(b.interno) + '"' + (clase.trim() ? ' class="' + clase.trim() + '"' : "") + ">" +
                     '<td class="cc-turno">' + esc(b.turno) + "</td>" +
-                    '<td class="cc-bus">' + esc(b.interno) + (b.aMano ? ' <span class="cc-amano">a mano</span>' : "") + "</td>" +
+                    '<td class="cc-bus"><span class="cc-bus-num">' + esc(b.interno) + "</span>" + (b.aMano ? ' <span class="cc-amano">a mano</span>' : "") +
+                    conductorHtml(b.interno, false) + "</td>" +
                     "<td>" + esc(hora(b.llego)) + "</td>" +
                     '<td class="cc-espera">' + esc(textoMin(minutos(b.llego))) + "</td>" +
                     "<td>" + chipSitio(b.sitio, b.pos) +
+                    (b.bahiaDesde && !b.despachado ? '<span class="cc-en-bahia">' + esc(enBahiaTxt(b)) + "</span>" : "") +
                     (SALE_CON[b.sitio.k] && !b.despachado ? '<span class="cc-sale-con">sale con ' + esc(SALE_CON[b.sitio.k]) + "</span>" : "") +
                     (b.fueraMin >= PREGUNTAR_MIN ? '<span class="cc-fuera-min">' + esc(textoMin(b.fueraMin)) + " fuera de las bahías</span>" : "") +
                     "</td>" +
@@ -838,6 +953,7 @@
             chipResultado(x.ev) +
             "</div></div>" +
             (antes ? '<div class="cc-ultimo-antes">Antes salieron: ' + antes + "</div>" : "") +
+            '<div class="cc-ultimo-frec">' + frecuenciaHtml(sal) + "</div>" +
             "</div>";
     }
 
