@@ -275,7 +275,7 @@
         // v1.39.0: la base del conductor según el correo de la hoja de Sonar (si no está en la programación del día)
         baseDeDrId: function (drId) {
             const c = drId ? conductorPorDrId(drId) : null;
-            return c ? extraerBase(c.email) : "";
+            return c ? baseDelConductor(c) : "";   // v1.41.1
         },
     };
 
@@ -4091,6 +4091,61 @@
         return m ? m[0].toUpperCase().replace(/\s+/, " ") : "";
     }
 
+    // v1.41.1 (17-dic-2026): la base del conductor. Antes salía SOLO del correo de la hoja de Sonar (base2@...) y la
+    // mitad de los conductores no la tiene ahí (195 de 397): la casilla "Base" del despacho manual quedaba vacía. Ahora,
+    // como en la pestaña del centro comercial: primero la de la programación del día (CombuAsigna: programacion_turnos,
+    // por la cédula; la de hoy, o la de ayer si el turno empezó ayer) y, si no está programado, la del correo.
+    const BASES_PROG_MS = 5 * 60000;
+    let basesProg = null;            // cédula sin ceros adelante -> "BASE 2"
+    let basesProgEn = 0, basesProgFallo = 0, basesProgPidiendo = null;
+
+    function fechaColombia(dias) {   // la fecha de Colombia (UTC-5, sin horario de verano), corrida tantos días
+        return new Date(Date.now() - 5 * 3600000 + (dias || 0) * 86400000).toISOString().slice(0, 10);
+    }
+
+    function textoBaseProg(x) {
+        const s = String(x || "").trim().toUpperCase().replace(/\s+/g, " ");
+        if (/^\d+$/.test(s)) return "BASE " + s;          // "3" -> "BASE 3"
+        return s.replace(/^BASE ?(\d+)$/, "BASE $1");     // "BASE3" -> "BASE 3"
+    }
+
+    function cargarBasesProg() {
+        if (GESTOR) return Promise.resolve(null);
+        if (basesProg && Date.now() - basesProgEn < BASES_PROG_MS) return Promise.resolve(basesProg);
+        if (basesProgPidiendo) return basesProgPidiendo;
+        if (Date.now() - basesProgFallo < 60000) return Promise.resolve(basesProg);   // falló hace poco: no insistir
+        basesProgPidiendo = (async function () {
+            try {
+                const { data, error } = await client.from(cfg.TABLA_PROGRAMACION_TURNOS || "programacion_turnos")
+                    .select("dni,base,fecha")
+                    .gte("fecha", fechaColombia(-1)).lte("fecha", fechaColombia(0))
+                    .order("fecha", { ascending: false })
+                    .limit(3000);
+                if (error) throw error;
+                const m = {};
+                (data || []).forEach(function (r) {
+                    const k = claveCedula(r.dni), b = textoBaseProg(r.base);
+                    if (k && b && !m[k]) m[k] = b;      // la más nueva (hoy antes que ayer)
+                });
+                basesProg = m;
+                basesProgEn = Date.now();
+            } catch (e) {
+                basesProgFallo = Date.now();
+                console.warn("Bases de la programación:", e && e.message);
+            } finally {
+                basesProgPidiendo = null;
+            }
+            return basesProg;
+        })();
+        return basesProgPidiendo;
+    }
+
+    function baseDelConductor(c) {
+        if (!c) return "";
+        const k = claveCedula(c.cedula);
+        return (k && basesProg && basesProg[k]) || textoBaseProg(extraerBase(c.email));   // "BASE3" -> "BASE 3"
+    }
+
     function actualizarCamposVehiculo() {
         const inputInterno = document.getElementById("manualInterno");
         const inputMid = document.getElementById("manualMid");
@@ -4106,7 +4161,13 @@
         const inputBase = document.getElementById("manualBase");
         const c = buscarConductorPorNombre(inputCond.value);
         inputDrvId.value = c ? c.dr_id : "";
-        inputBase.value = c ? extraerBase(c.email) : "";
+        inputBase.value = c ? baseDelConductor(c) : "";   // v1.41.1: la de la programación del día (o la del correo)
+        // v1.41.1: si la programación todavía no se ha leído (o ya está vieja), se lee y se vuelve a poner, si sigue el mismo
+        if (c && (!basesProg || Date.now() - basesProgEn >= BASES_PROG_MS)) {
+            cargarBasesProg().then(function () {
+                if (buscarConductorPorNombre(inputCond.value) === c) inputBase.value = baseDelConductor(c);
+            });
+        }
     }
 
     function abrirManualModal(opciones) {
@@ -4140,6 +4201,7 @@
         manualBioAuto = "";
         manualBioInterno = "";
         pintarNotaBio(document.getElementById("manualBio"), null);
+        cargarBasesProg();   // v1.41.1: la base de cada conductor según la programación del día
         document.getElementById("manualObs").value = (deCc && deCc.obs) || "";
         if (deCc && deCc.elegido) selItin.value = deCc.elegido;
         document.getElementById("manualError").hidden = true;
@@ -4350,7 +4412,7 @@
                     normalizar(c.dr_id).includes(n);
             },
             renderItem: function (c) {
-                const base = extraerBase(c.email);
+                const base = baseDelConductor(c);   // v1.41.1
                 const meta = [c.cedula ? "Cédula " + c.cedula : "", base, "ID " + c.dr_id].filter(Boolean).join(" · ");
                 return `<span class="combobox-item-title">${escapeHtml(c.nombre)}</span>` +
                     `<span class="combobox-item-meta">${escapeHtml(meta)}</span>`;

@@ -378,6 +378,21 @@
                     </section>
                 </div>
                 <div class="cc-col">
+                    <!-- v1.42.0: el mapa arriba y más grande; tocar "Dónde está" en la lista lleva al bus -->
+                    <section class="cc-card">
+                        <h3>Mapa <small>(cada bus en su punto del GPS · toque "Dónde está" en la lista para ir al bus · "Ver todos" muestra también los lejos)</small></h3>
+                        <div id="ccMapa"></div>
+                        <div class="cc-leyenda">
+                            <span><span class="cc-punto" style="background:#059669"></span>sigue</span>
+                            <span><span class="cc-punto" style="background:#4f46e5"></span>en esta bahía</span>
+                            <span><span class="cc-punto" style="background:#d97706"></span>fuera de las bahías</span>
+                            <span><span class="cc-punto" style="background:#98a2b3"></span>viene bajando</span>
+                            <span><span class="cc-leyenda-flecha"></span>hacia dónde va</span>
+                            <span><span class="cc-punto cc-punto-palido" style="background:#4f46e5"></span>pálido: GPS de hace 3 min o más</span>
+                            <span>puntitos: por dónde pasó (10 min)</span>
+                            <span>recuadro verde: bahía del CC · azul: bahía de Almacentro</span>
+                        </div>
+                    </section>
                     <!-- v1.38.0: lo que pasó (salió, llegó, sacado, añadido), lo más nuevo arriba -->
                     <section class="cc-card">
                         <div class="cc-card-cabeza">
@@ -385,16 +400,6 @@
                             <button type="button" id="ccPasoMas" class="cc-paso-mas">Ver las 3 horas</button>
                         </div>
                         <div id="ccPaso" class="cc-paso-box"></div>
-                    </section>
-                    <section class="cc-card">
-                        <h3>Mapa <small>(cada bus en su punto del GPS)</small></h3>
-                        <div id="ccMapa"></div>
-                        <div class="cc-leyenda">
-                            <span><span class="cc-punto" style="background:#059669"></span>sigue</span>
-                            <span><span class="cc-punto" style="background:#4f46e5"></span>en la lista</span>
-                            <span><span class="cc-punto" style="background:#98a2b3"></span>viene bajando</span>
-                            <span>verde: bahía del CC · azul: bahía de Almacentro</span>
-                        </div>
                     </section>
                 </div>
             </div>

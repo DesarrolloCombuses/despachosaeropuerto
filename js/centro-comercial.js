@@ -33,6 +33,10 @@
    itinerarios de subida (los de las bahías, Terminal Norte, Nutibara y los de Variante Palmas / Autopista), con el de
    la pestaña ya escogido. El bus que está en la lista de espera con conductor se manda a la lista (para respetar el
    turno; allí también se escoge otro itinerario de subida). Y la ventana del salto dice el puesto EN LA BAHÍA.
+   v1.42.0 (17-dic-2026): la UBICACIÓN más clara. En "Dónde está": la calle que dice Sonar (fuera de las bahías), si
+   viene hacia acá o se está alejando, y de hace cuánto es el GPS; a pocos metros por fuera de una bahía dice "Junto a
+   la bahía…" (solo el texto: el orden sigue igual). El mapa arriba y más grande, encuadrado solo, con flecha de hacia
+   dónde va cada bus, pálido si el GPS es viejo y los puntitos reales de por dónde pasó. Tocar "Dónde está" lleva al bus.
 
    No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
    pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
@@ -48,6 +52,16 @@
     const LEJOS_M = 750;
     const PASAJEROS_M = 180;
     const GPS_VIEJO_MIN = 15;
+    // v1.42.0: la ubicación más clara
+    const JUNTO_M = 60;                // por fuera de una bahía, a menos de esto: "Junto a la bahía…" (solo el texto)
+    const GPS_TARDE_MIN = 3;           // GPS de hace 3 min o más: se avisa en amarillo y el punto del mapa va pálido
+    const QUIETO_KMH = 5;
+    const RASTRO_MIN = 10;             // el rastro del mapa: los puntos reales del GPS de los últimos 10 min
+    const RASTRO_MAX = 15;
+    const MAPA_CERCA_M = 1200;         // el mapa se encuadra solo con las bahías y los buses a menos de 1,2 km de la glorieta
+    const MAPA_TODOS_M = 5000;         // botón "Ver todos": hasta 5 km
+    const TOCADO_MS = 2 * 60000;       // si la persona movió el mapa, no se vuelve a encuadrar solo en 2 min
+    const COLOR = { sigue: "#059669", bahia: "#4f46e5", fuera: "#d97706", viene: "#98a2b3" };
     const FANTASMA_H = 4;              // en la lista más de 4 h y sin GPS: fila vieja que se quedó pegada
     const JUNTOS_MS = 2 * 60000;       // 14-dic 22:49 (721 y 728 en el mismo segundo): despachados a la vez, no hubo salto
     const ANTES_MIN = 3;               // el de adelante tiene que haber llegado al menos 3 min antes para contar
@@ -180,6 +194,13 @@
     let hoyMapa = null;          // v1.39.0: { cc: { bus: n }, alm: { bus: n } } (se arma en cada pintar)
     let polyCc = null;           // v1.39.0: las dos bahías del mapa (la de la pestaña se resalta)
     let polyAlm = null;
+    let marcas = {};             // v1.42.0: clave -> marcador del mapa (se mueve en vez de borrarlo: no se cierra lo abierto)
+    let capaRastros = null;      // v1.42.0: los puntitos de por dónde pasó cada bus
+    const rastros = {};          // v1.42.0: mid -> [{ lat, lon, t }] el GPS que esta pantalla ha visto (máx. 10 min)
+    let tocadoEn = 0;            // v1.42.0: cuándo movió o acercó el mapa la persona
+    let encuadrando = false;
+    let encuadreClave = "";
+    let ultimosPuntos = [];
 
     function app() { return window.AeroApp || null; }
 
@@ -227,6 +248,36 @@
             lon >= Math.min.apply(null, lons) && lon <= Math.max.apply(null, lons);
     }
 
+    // v1.42.0: metros desde el punto hasta el borde del rectángulo (0 si está dentro)
+    function metrosARect(pos, rect) {
+        const lats = rect.map(function (p) { return p[0]; }), lons = rect.map(function (p) { return p[1]; });
+        const dLat = Math.max(Math.min.apply(null, lats) - pos.lat, 0, pos.lat - Math.max.apply(null, lats));
+        const dLon = Math.max(Math.min.apply(null, lons) - pos.lon, 0, pos.lon - Math.max.apply(null, lons));
+        const y = dLat * 111320, x = dLon * 111320 * Math.cos(pos.lat * Math.PI / 180);
+        return Math.sqrt(x * x + y * y);
+    }
+
+    // v1.42.0: rumbo (0-360°, 0 = norte) de a hacia b
+    function rumboHacia(a, b) {
+        const r = Math.PI / 180;
+        const y = Math.sin((b[1] - a[1]) * r) * Math.cos(b[0] * r);
+        const x = Math.cos(a[0] * r) * Math.sin(b[0] * r) - Math.sin(a[0] * r) * Math.cos(b[0] * r) * Math.cos((b[1] - a[1]) * r);
+        return (Math.atan2(y, x) / r + 360) % 360;
+    }
+
+    // v1.42.0: la dirección que manda Sonar ("Carrera 43 36,San Diego,…,Antioquia Cerca a: Citibank") en corto:
+    // "Carrera 43 # 36 · cerca a Citibank"
+    function calleDe(a) {
+        const s = String(a || "").trim();
+        if (!s) return "";
+        const partes = s.split(/\s*Cerca a:\s*/i);
+        const via = (partes[0] || "").split(",")[0].trim()
+            .replace(/^((?:Calle|Carrera|Avenida|Diagonal|Transversal|Circular)\s+\d+[A-Za-z]*)\s+(\d+[A-Za-z]*)$/i, "$1 # $2");
+        const cerca = (partes[1] || "").trim();
+        const t = [via, cerca ? "cerca a " + cerca : ""].filter(Boolean).join(" · ");
+        return t.length > 70 ? t.slice(0, 69) + "…" : t;
+    }
+
     function itId(id, nombre) {
         const s = String(id == null ? "" : id).trim();
         if (/^\d+$/.test(s)) return s;
@@ -249,7 +300,56 @@
         if (!a || !mid) return null;
         const p = (a.posiciones() || []).find(function (x) { return String(x.mid) === String(mid); });
         if (!p || p.lat == null || p.lon == null) return null;
-        return { lat: Number(p.lat), lon: Number(p.lon), speed: Number(p.speed || 0), t: ms(p.gps_gmt) };
+        const c = Number(p.course);
+        return { lat: Number(p.lat), lon: Number(p.lon), speed: Number(p.speed || 0), t: ms(p.gps_gmt),
+                 rumbo: p.course != null && p.course !== "" && isFinite(c) ? c : null,      // v1.42.0
+                 calle: calleDe(p.address) };
+    }
+
+    // v1.42.0: el rastro de cada bus con lo que esta pantalla ha visto del GPS (main.js lo pide cada 15 s)
+    function guardarRastros() {
+        const a = app();
+        if (!a || !a.posiciones) return;
+        const ahora = Date.now();
+        (a.posiciones() || []).forEach(function (p) {
+            if (!p || !p.mid || p.lat == null || p.lon == null) return;
+            const t = ms(p.gps_gmt);
+            if (!t || ahora - t > RASTRO_MIN * 60000) return;
+            const k = String(p.mid);
+            const r = rastros[k] || (rastros[k] = []);
+            const u = r[r.length - 1];
+            if (u && u.t >= t) return;
+            r.push({ lat: Number(p.lat), lon: Number(p.lon), t: t });
+        });
+        Object.keys(rastros).forEach(function (k) {
+            const r = rastros[k].filter(function (x) { return ahora - x.t < RASTRO_MIN * 60000; }).slice(-RASTRO_MAX);
+            if (r.length) rastros[k] = r; else delete rastros[k];
+        });
+    }
+
+    // v1.42.0: "viene" (hacia la glorieta), "va" (se aleja), "andando" o "quieto". Primero con lo que se vio del GPS en los
+    // últimos minutos (si se acercó o se alejó más de 60 m); si no hay, con el rumbo que manda Sonar.
+    function haciaDonde(mid, pos) {
+        if (!pos) return "";
+        if (!(pos.speed > QUIETO_KMH)) return "quieto";
+        const aqui = metros([pos.lat, pos.lon], GLORIETA);
+        const r = rastros[String(mid)] || [];
+        for (let i = r.length - 1; i >= 0; i--) {
+            const dt = pos.t - r[i].t;
+            if (dt < 20000) continue;
+            if (dt > 6 * 60000) break;
+            const antes = metros([r[i].lat, r[i].lon], GLORIETA);
+            if (antes - aqui > 60) return "viene";
+            if (aqui - antes > 60) return "va";
+            break;
+        }
+        if (pos.rumbo != null && aqui > 120) {
+            let d = Math.abs(rumboHacia([pos.lat, pos.lon], GLORIETA) - pos.rumbo) % 360;
+            if (d > 180) d = 360 - d;
+            if (d <= 45) return "viene";
+            if (d >= 135) return "va";
+        }
+        return "andando";
     }
 
     function sitioDe(pos) {
@@ -258,17 +358,48 @@
         if (dentro(pos.lat, pos.lon, BAHIA_CC)) return { k: "cc", m: m };
         if (dentro(pos.lat, pos.lon, BAHIA_ALM)) return { k: "alm", m: m };
         if (metros([pos.lat, pos.lon], EXPOSICIONES) < PASAJEROS_M) return { k: "pas", m: m };
-        return { k: m <= LEJOS_M ? "cerca" : "lejos", m: m };
+        // v1.42.0: a pocos metros por fuera de una bahía (el 752 a 11 m de la del CC salía solo "Cerca"). Solo cambia lo
+        // que se lee: para el orden y las cuentas sigue "fuera de las bahías", igual que en la base (bahia_desde).
+        const aCc = metrosARect(pos, BAHIA_CC), aAlm = metrosARect(pos, BAHIA_ALM);
+        const junto = Math.min(aCc, aAlm) <= JUNTO_M ? (aCc <= aAlm ? "cc" : "alm") : null;
+        return { k: m <= LEJOS_M ? "cerca" : "lejos", m: m, junto: junto, jm: junto ? Math.min(aCc, aAlm) : null };
     }
 
     function chipSitio(s, pos) {
         const d = SITIO[s.k];
-        let txt = d.txt;
-        if (s.k === "cerca" || s.k === "lejos") txt += " (a " + distTxt(s.m) + ")";
+        let txt = d.txt, cls = d.cls;
+        if (s.junto) { txt = "Junto a la " + textoBahia(s.junto) + " (a " + Math.max(1, Math.round(s.jm)) + " m)"; cls = "junto-" + s.junto; }
+        else if (s.k === "cerca" || s.k === "lejos") txt += " (a " + distTxt(s.m) + ")";
         const viejo = pos && pos.t ? minutos(pos.t) : null;
         if (viejo != null && viejo >= GPS_VIEJO_MIN) txt += " · GPS de hace " + textoMin(viejo);
-        else if (pos && pos.speed > 5) txt += " · andando";
-        return '<span class="cc-sitio cc-sitio-' + d.cls + '">' + esc(txt) + "</span>";
+        return '<span class="cc-sitio cc-sitio-' + cls + '">' + esc(txt) + "</span>";
+    }
+
+    // v1.42.0: debajo de la etiqueta: la calle que dice Sonar (fuera de las bahías, o siempre si conCalle), hacia dónde
+    // va y de hace cuánto es el GPS (Sonar lo manda cada ~40 s si el bus anda; parado, a veces cada varios minutos)
+    function detalleSitio(b, conCalle) {
+        const pos = b.pos;
+        if (!pos) return "";
+        const fuera = b.sitio.k !== "cc" && b.sitio.k !== "alm";
+        const partes = [];
+        if ((fuera || conCalle) && pos.calle) partes.push('<span class="cc-calle">' + esc(pos.calle) + "</span>");
+        const h = fuera ? haciaDonde(b.mid, pos) : (pos.speed > QUIETO_KMH ? "andando" : "quieto");
+        const vel = pos.speed > QUIETO_KMH ? " · " + Math.round(pos.speed) + " km/h" : "";
+        if (h === "viene") partes.push('<span class="cc-mov cc-mov-viene">viene hacia acá' + vel + "</span>");
+        else if (h === "va") partes.push('<span class="cc-mov cc-mov-va">se está alejando' + vel + "</span>");
+        else if (h === "andando") partes.push('<span class="cc-mov">andando' + vel + "</span>");
+        else if (fuera) partes.push('<span class="cc-mov">quieto</span>');
+        const g = gpsHace(pos.t);
+        if (g) partes.push(g);
+        return partes.length ? '<span class="cc-donde-mas">' + partes.join("") + "</span>" : "";
+    }
+
+    function gpsHace(t) {
+        if (!t) return "";
+        const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+        if (s >= GPS_VIEJO_MIN * 60) return "";       // ya lo dice la etiqueta ("GPS de hace 20 min")
+        const txt = s < 60 ? s + " s" : Math.floor(s / 60) + " min";
+        return '<span class="cc-gps' + (s >= GPS_TARDE_MIN * 60 ? " cc-gps-tarde" : "") + '">GPS de hace ' + txt + "</span>";
     }
 
     // ---------------------------------------------------------------- la lista del CC
@@ -368,6 +499,7 @@
     function textoDonde(b) {
         if (b.sitio.k === "pas") return "dejando pasajeros en Exposiciones";
         if (b.sitio.k === "lejos") return "lejos, a " + distTxt(b.sitio.m) + " de la glorieta";
+        if (b.sitio.k === "cerca" && b.sitio.junto) return "junto a la " + textoBahia(b.sitio.junto) + ", a " + Math.max(1, Math.round(b.sitio.jm)) + " m";   // v1.42.0
         if (b.sitio.k === "cerca") return "en la vía, a " + distTxt(b.sitio.m) + " de la glorieta";
         return "sin GPS reciente";
     }
@@ -909,7 +1041,7 @@
         }).map(function (d) {
             const pos = posicionDe(d.vehicle_id);
             return { interno: bus(d.interno), it: itId(d.itinerario_id, d.itinerario), nombre: nombreIt(itId(d.itinerario_id, d.itinerario), d.itinerario),
-                     salio: ms(d.created_at), pos: pos,
+                     salio: ms(d.created_at), pos: pos, mid: d.vehicle_id,
                      falta: pos ? metros([pos.lat, pos.lon], GLORIETA) : null };
         }).sort(function (x, y) { return x.salio - y.salio; });
     }
@@ -1077,7 +1209,7 @@
             '<div class="cc-sigue">' +
             '<span class="cc-sigue-lbl">Sigue</span>' +
             '<span class="cc-sigue-bus">' + esc(p.interno) + "</span>" +
-            '<span class="cc-sigue-info">' + chipSitio(p.sitio, p.pos) +
+            '<span class="cc-sigue-info">' + chipSitio(p.sitio, p.pos) + detalleSitio(p) +
             '<span class="cc-sigue-espera">' + esc(p.tv) + ".º en la bahía · llegó " + esc(hora(p.llego)) +
             " · lleva " + esc(textoMin(minutos(p.llego))) + "</span>" +
             (p.bahiaDesde ? '<span class="cc-sigue-bahia">' + esc(enBahiaTxt(p)) + "</span>" : "") +
@@ -1139,7 +1271,8 @@
                     hoyHtml(b.interno, false) + conductorHtml(b.interno, false) + "</td>" +
                     "<td>" + esc(hora(b.llego)) + "</td>" +
                     '<td class="cc-espera">' + esc(textoMin(minutos(b.llego))) + "</td>" +
-                    "<td>" + chipSitio(b.sitio, b.pos) +
+                    '<td class="cc-donde-td"><div class="cc-donde"' + (b.pos ? ' data-ver-mapa="' + esc(b.interno) + '" role="button" tabindex="0" title="Ver el ' +
+                        esc(b.interno) + ' en el mapa"' : "") + ">" + chipSitio(b.sitio, b.pos) + detalleSitio(b) + "</div>" +
                     (b.bahiaDesde && !b.despachado ? '<span class="cc-en-bahia">' + esc(enBahiaTxt(b)) + "</span>" : "") +
                     (SALE_CON[b.sitio.k] && !b.despachado ? '<span class="cc-sale-con">sale con ' + esc(nombreIt(SALE_CON[b.sitio.k])) + "</span>" : "") +
                     (b.fueraMin >= PREGUNTAR_MIN ? '<span class="cc-fuera-min">' + esc(textoMin(b.fueraMin)) + " fuera de las bahías</span>" : "") +
@@ -1352,7 +1485,31 @@
             .bindTooltip("Glorieta de San Diego (aquí llegan)", { direction: "top" });
         L.circleMarker(EXPOSICIONES, { radius: 5, color: "#d97706", weight: 2, fillOpacity: 0.6 }).addTo(mapa)
             .bindTooltip("Dejan pasajeros", { direction: "top" });
+        capaRastros = L.layerGroup().addTo(mapa);      // v1.42.0: debajo de los buses
         capaBuses = L.layerGroup().addTo(mapa);
+        // v1.42.0: si la persona mueve o acerca el mapa, se respeta 2 min; "Ver todos" lo vuelve a encuadrar
+        mapa.on("movestart zoomstart", function () { if (!encuadrando) tocadoEn = Date.now(); });
+        const Todos = L.Control.extend({
+            options: { position: "topright" },
+            onAdd: function () {
+                const caja = L.DomUtil.create("div", "cc-mapa-botones");
+                [["cc-mapa-bahias", "Bahías", "Las dos bahías y los buses a menos de 1,2 km", false],
+                 ["cc-mapa-ver-todos", "Ver todos", "Todos los buses de la lista y los que vienen bajando (hasta 5 km)", true]].forEach(function (x) {
+                    const b = L.DomUtil.create("button", "cc-mapa-btn " + x[0], caja);
+                    b.type = "button";
+                    b.textContent = x[1];
+                    b.title = x[2];
+                    L.DomEvent.on(b, "click", function () {
+                        encuadrar(true, x[3]);
+                        tocadoEn = x[3] ? Date.now() : 0;      // "Ver todos" se respeta 2 min; "Bahías" vuelve a lo normal
+                        encuadreClave = "";
+                    });
+                });
+                L.DomEvent.disableClickPropagation(caja);
+                return caja;
+            },
+        });
+        mapa.addControl(new Todos());
     }
 
     // v1.39.0: la bahía de la pestaña va resaltada; la otra, con raya punteada
@@ -1364,23 +1521,131 @@
         polyAlm.setStyle(vista === "alm" ? activa : otra);
     }
 
+    // v1.42.0: cada bus en su punto exacto del GPS, con una flecha de hacia dónde va (si anda), pálido si el GPS es de hace
+    // 3 min o más, y los puntitos reales de por dónde pasó (solo los de fuera de las bahías y los que vienen bajando).
+    // Los marcadores se mueven en vez de borrarse, así la información abierta no se cierra a cada rato.
+    function iconoBus(color, grande, flecha, viejo) {
+        const tam = grande ? 20 : 16;
+        return L.divIcon({
+            className: "cc-marca" + (viejo ? " cc-marca-vieja" : ""),
+            iconSize: [tam, tam], iconAnchor: [tam / 2, tam / 2],
+            html: '<span class="cc-marca-punto" style="background:' + color + '"></span>' +
+                (flecha == null ? "" : '<span class="cc-flecha" style="transform:rotate(' + Math.round(flecha) + 'deg)"></span>'),
+        });
+    }
+
+    function dibujarRastro(mid, color) {
+        const r = rastros[String(mid)] || [];
+        if (r.length < 2) return;
+        const pts = r.map(function (x) { return [x.lat, x.lon]; });
+        const u = pts[pts.length - 1];
+        if (!pts.some(function (p) { return metros(p, u) > 25; })) return;       // quieto: no hay rastro que mostrar
+        L.polyline(pts, { color: color, weight: 3, opacity: 0.7, dashArray: "2 6", interactive: false }).addTo(capaRastros);
+        pts.slice(0, -1).forEach(function (p) {
+            L.circleMarker(p, { radius: 3.5, color: "#fff", weight: 1, fillColor: color, fillOpacity: 0.9, interactive: false }).addTo(capaRastros);
+        });
+    }
+
+    function popupBus(b, titulo) {
+        return '<div class="cc-pop-in"><b>' + esc(b.interno) + "</b> · " + esc(titulo) + detalleSitio(b, true) + "</div>";
+    }
+
     function pintarMapa(v, vienen, sigue) {
         if (!mapa || !capaBuses) return;
-        capaBuses.clearLayers();
+        capaRastros.clearLayers();
+        const vivos = {}, puntos = [];
+        function poner(clave, b, color, grande, etiqueta, titulo, conRastro) {
+            const pos = b.pos;
+            vivos[clave] = true;
+            const viejo = !!pos.t && Date.now() - pos.t >= GPS_TARDE_MIN * 60000;
+            const flecha = pos.speed > QUIETO_KMH && pos.rumbo != null ? pos.rumbo : null;
+            const llave = [color, grande, flecha == null ? "" : Math.round(flecha / 5), viejo].join("|");
+            const pop = popupBus(b, titulo);
+            let mk = marcas[clave];
+            if (mk) {
+                mk.setLatLng([pos.lat, pos.lon]);
+                if (mk._ccLlave !== llave) { mk.setIcon(iconoBus(color, grande, flecha, viejo)); mk.setZIndexOffset(grande ? 500 : 0); }
+                mk.setTooltipContent(esc(etiqueta));
+                mk.setPopupContent(pop);
+            } else {
+                mk = L.marker([pos.lat, pos.lon], { icon: iconoBus(color, grande, flecha, viejo), zIndexOffset: grande ? 500 : 0 })
+                    .bindTooltip(esc(etiqueta), { permanent: true, direction: "right", offset: [9, 0],
+                                                  className: "cc-tip" + (color === COLOR.viene ? " cc-tip-viene" : "") })
+                    .bindPopup(pop, { className: "cc-pop", maxWidth: 260 });
+                mk.addTo(capaBuses);
+                marcas[clave] = mk;
+            }
+            mk._ccLlave = llave;
+            const tip = mk.getTooltip(), tipEl = tip && tip.getElement ? tip.getElement() : null;
+            if (tipEl) tipEl.classList.toggle("cc-tip-sigue", color === COLOR.sigue);      // el que sigue: letrero encima, en verde
+            if (conRastro) dibujarRastro(b.mid, color);
+            puntos.push({ k: clave, p: [pos.lat, pos.lon], m: metros([pos.lat, pos.lon], GLORIETA) });
+        }
         v.bahia.concat(v.fuera).forEach(function (b) {
             if (!b.pos) return;
-            const primero = b === sigue;
-            L.circleMarker([b.pos.lat, b.pos.lon], {
-                radius: primero ? 9 : 7, color: "#fff", weight: 2, fillOpacity: 1,
-                fillColor: primero ? "#059669" : "#4f46e5",
-            }).addTo(capaBuses).bindTooltip((b.sitio.k === vista ? b.tv + ".º " : "") + b.interno,
-                { permanent: true, direction: "right", offset: [8, 0], className: "cc-tip" });
+            const enEsta = b.sitio.k === vista;
+            const color = b === sigue ? COLOR.sigue : enEsta ? COLOR.bahia : COLOR.fuera;
+            const viejoMin = b.pos.t ? minutos(b.pos.t) : null;
+            const etiqueta = (enEsta ? b.tv + ".º " : "") + b.interno + (viejoMin != null && viejoMin >= GPS_TARDE_MIN ? " · " + textoMin(viejoMin) : "");
+            const titulo = enEsta ? b.tv + ".º en la " + textoBahia(vista) + (b === sigue ? " (sigue)" : "")
+                : chipTexto(b.sitio) + " · " + b.turno + ".º en la lista";
+            poner("b:" + b.interno, b, color, b === sigue, etiqueta, titulo, !enEsta);
         });
         vienen.forEach(function (x) {
             if (!x.pos || x.falta > 2500) return;
-            L.circleMarker([x.pos.lat, x.pos.lon], { radius: 6, color: "#fff", weight: 2, fillOpacity: 1, fillColor: "#98a2b3" })
-                .addTo(capaBuses).bindTooltip(x.interno + " (viene)", { permanent: true, direction: "right", offset: [8, 0], className: "cc-tip cc-tip-viene" });
+            const b = { interno: x.interno, mid: x.mid, pos: x.pos, sitio: { k: "lejos" } };
+            poner("v:" + x.interno, b, COLOR.viene, false, x.interno + " (viene)",
+                  "viene bajando (salió del aeropuerto " + hora(x.salio) + ")", true);
         });
+        Object.keys(marcas).forEach(function (k) {
+            if (!vivos[k]) { capaBuses.removeLayer(marcas[k]); delete marcas[k]; }
+        });
+        ultimosPuntos = puntos;
+        // se encuadra solo cuando cambian los buses cercanos o uno se sale de lo que se ve (y la persona no movió el mapa)
+        const cerca = puntos.filter(function (x) { return x.m <= MAPA_CERCA_M; });
+        const clave = cerca.map(function (x) { return x.k; }).sort().join(",");
+        const el = document.getElementById("ccMapa");
+        if (!el || !el.offsetWidth) return;
+        const vista0 = mapa.getBounds();
+        const fuera = cerca.some(function (x) { return !vista0.contains(x.p); });
+        if (clave !== encuadreClave || fuera) {
+            if (encuadrar(false)) encuadreClave = clave;
+        }
+    }
+
+    function chipTexto(s) {
+        const d = SITIO[s.k];
+        if (s.junto) return "junto a la " + textoBahia(s.junto);
+        if (s.k === "cerca" || s.k === "lejos") return d.txt.toLowerCase() + " (a " + distTxt(s.m) + ")";
+        return d.txt.toLowerCase();
+    }
+
+    // las dos bahías, la glorieta, Exposiciones y los buses a menos de 1,2 km (con "Ver todos", hasta 5 km)
+    function encuadrar(forzar, todos) {
+        const el = document.getElementById("ccMapa");
+        if (!mapa || !el || !el.offsetWidth) return false;
+        if (!forzar && Date.now() - tocadoEn < TOCADO_MS) return false;
+        const caja = L.latLngBounds(BAHIA_CC.concat(BAHIA_ALM, [GLORIETA, EXPOSICIONES]));
+        const hasta = todos ? MAPA_TODOS_M : MAPA_CERCA_M;
+        ultimosPuntos.forEach(function (x) { if (x.m <= hasta) caja.extend(x.p); });
+        encuadrando = true;
+        try { mapa.fitBounds(caja, { padding: [30, 30], maxZoom: 17, animate: false }); } finally { encuadrando = false; }
+        return true;
+    }
+
+    // tocar "Dónde está" en la lista: el mapa va a ese bus y abre su información
+    function verEnMapa(interno) {
+        const mk = marcas["b:" + interno] || marcas["v:" + interno];
+        if (!mapa || !mk) return;
+        const el = document.getElementById("ccMapa");
+        if (el) {
+            const r = el.getBoundingClientRect();
+            if (r.top < 0 || r.bottom > window.innerHeight) el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        tocadoEn = Date.now();
+        encuadrando = true;
+        try { mapa.setView(mk.getLatLng(), Math.max(mapa.getZoom(), 18), { animate: false }); } finally { encuadrando = false; }
+        mk.openPopup();
     }
 
     // ---------------------------------------------------------------- sacar y añadir (SQL v23, punto Almacentro)
@@ -1562,8 +1827,12 @@
         const primera = !activo;
         activo = true;
         crearMapa();
-        if (mapa) setTimeout(function () { mapa.invalidateSize(); }, 60);
-        if (primera) { cargarSalidas(); cargarFuera(); }
+        if (mapa) setTimeout(function () {
+            encuadrando = true;
+            try { mapa.invalidateSize(); } finally { encuadrando = false; }
+            if (primera || Date.now() - tocadoEn >= TOCADO_MS) { encuadreClave = ""; encuadrar(false); }      // v1.42.0
+        }, 60);
+        if (primera) { cargarSalidas(); cargarFuera(); guardarRastros(); }
         pintar();
         cargarLista();
         cargarDespachos();
@@ -1584,10 +1853,13 @@
     }
 
     function posicionesCambiaron() {
+        guardarRastros();          // v1.42.0: aunque la pestaña no esté a la vista (para el rastro y hacia dónde va)
         if (activo) pintar();
     }
 
     document.addEventListener("click", function (ev) {
+        const vm = ev.target.closest && ev.target.closest("[data-ver-mapa]");          // v1.42.0
+        if (vm) { verEnMapa(vm.getAttribute("data-ver-mapa")); return; }
         const s = ev.target.closest && ev.target.closest("[data-sacar]");
         if (s) { abrirSacar(s.getAttribute("data-sacar")); return; }
         const d = ev.target.closest && ev.target.closest("[data-despachar]");
@@ -1598,6 +1870,10 @@
     });
     document.addEventListener("keydown", function (ev) {
         if (ev.key === "Escape") cerrarVentana();
+        if ((ev.key === "Enter" || ev.key === " ") && ev.target && ev.target.matches && ev.target.matches("[data-ver-mapa]")) {
+            ev.preventDefault();
+            verEnMapa(ev.target.getAttribute("data-ver-mapa"));
+        }
     });
 
     window.CentroComercial = { mostrar: mostrar, filasCambiaron: filasCambiaron, posicionesCambiaron: posicionesCambiaron,
