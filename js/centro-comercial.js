@@ -37,6 +37,7 @@
    viene hacia acá o se está alejando, y de hace cuánto es el GPS; a pocos metros por fuera de una bahía dice "Junto a
    la bahía…" (solo el texto: el orden sigue igual). El mapa arriba y más grande, encuadrado solo, con flecha de hacia
    dónde va cada bus, pálido si el GPS es viejo y los puntitos reales de por dónde pasó. Tocar "Dónde está" lleva al bus.
+   v1.42.1: el que está junto a una bahía no cuenta minutos fuera: no se pregunta si se desenturna.
 
    No se escriben tablas nuevas: lee lo mismo que ya publica el programa. Solo pide datos cuando alguien abre esta
    pestaña. Archivo aparte: quitando las líneas que lo cargan (y el botón de la pestaña) queda todo como estaba.
@@ -487,7 +488,9 @@
             const k = claveBus(b);
             vivos[k] = true;
             const fresco = b.pos && b.pos.t && ahora - b.pos.t < GPS_VIEJO_MIN * 60000;
-            if (b.sitio.k === "cc" || b.sitio.k === "alm") { delete fuera[k]; delete posponer[k]; }
+            // v1.42.1: junto a una bahía (a menos de 60 m por fuera) cuenta como en la bahía para esta pregunta: el 752
+            // esperaba a 11 m de la del CC y a los 20 min la pantalla preguntaba si lo desenturnaba (y otra vez cada 15 min)
+            if (b.sitio.k === "cc" || b.sitio.k === "alm" || b.sitio.junto) { delete fuera[k]; delete posponer[k]; }
             else if (fresco && b.sitio.k !== "sin" && !fuera[k]) fuera[k] = ahora;
             b.fueraMin = fuera[k] ? Math.floor((ahora - fuera[k]) / 60000) : null;
         });
